@@ -1,0 +1,49 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.v1 import v1_router
+from app.api.ws import ws_router
+from app.core.config import get_settings
+from app.db.redis_state import redis_state
+from app.db.seed import seed_initial_data
+from app.db.session import get_session_factory, init_db
+from app.workers.reconciler import reconcile_on_startup
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await init_db()
+    await redis_state.connect()
+    factory = get_session_factory()
+    async with factory() as session:
+        await seed_initial_data(session)
+        await reconcile_on_startup(session)
+    yield
+    await redis_state.close()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="APEX NSE Algo Terminal API",
+        version="0.2.0",
+        description="Backend, PostgreSQL/Redis persistence, ₹800 Risk Engine & JWT Auth (Phase 2).",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(v1_router)
+    app.include_router(ws_router)
+    return app
+
+
+app = create_app()

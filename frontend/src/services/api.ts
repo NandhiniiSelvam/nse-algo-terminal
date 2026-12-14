@@ -1,0 +1,162 @@
+const ENV_API_BASE = import.meta.env.VITE_API_BASE_URL as string | undefined;
+const API_BASE =
+  ENV_API_BASE ||
+  (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1'
+    ? ''
+    : 'http://127.0.0.1:8000/api/v1');
+
+const RAW_WS_URL = (import.meta.env.VITE_WS_URL as string | undefined) || 'ws://127.0.0.1:8000/ws';
+
+function resolveWsUrl(): string {
+  if (RAW_WS_URL.startsWith('ws://') || RAW_WS_URL.startsWith('wss://')) {
+    return RAW_WS_URL;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const path = RAW_WS_URL.startsWith('/') ? RAW_WS_URL : `/${RAW_WS_URL}`;
+  return `${proto}//${window.location.host}${path}`;
+}
+
+export function isBackendConfigured(): boolean {
+  return Boolean(API_BASE);
+}
+
+let authToken: string | null = localStorage.getItem('apex_jwt_token');
+
+export function setApiToken(token: string | null) {
+  authToken = token;
+  if (token) {
+    localStorage.setItem('apex_jwt_token', token);
+  } else {
+    localStorage.removeItem('apex_jwt_token');
+  }
+}
+
+export function getApiToken(): string | null {
+  return authToken;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  if (!API_BASE) {
+    throw new Error('Static Demo Hosting: No backend server configured (VITE_API_BASE_URL unset).');
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  const resp = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    throw new Error(errBody.detail || `API error ${resp.status}`);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export interface BackendHealth {
+  status: string;
+  phase: string;
+  database: { connected: boolean; dialect: string };
+  redis: { mode: string };
+  sebiCaps: { maxOrdersPerSecond: number; candleRps: number };
+}
+
+export interface AutotradeResult {
+  capital: number;
+  strategy_used: 'VWAP Pullback' | '1-Hour Breakout' | 'None';
+  risk_per_trade: number;
+  stop_loss: number;
+  target: number;
+  quantity: number;
+  direction: 'BUY' | 'SELL' | 'NONE';
+  entry_price: number;
+  trade_valid: boolean;
+  logs: string[];
+  failover_triggered: boolean;
+  message?: string;
+  angel_one_api?: Record<string, unknown>;
+}
+
+export interface BrokerSettingsMasked {
+  configured: boolean;
+  broker_name: string;
+  client_code_masked: string;
+  api_key_masked: string;
+  static_ipv4: string;
+  max_ops: number;
+  sebi_ops_limit: number;
+  updated_at?: string | null;
+}
+
+export const backendApi = {
+  getHealth: () => request<BackendHealth>('/health'),
+  login: (email: string, password: string) =>
+    request<{ access_token: string; email: string; role: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  getStrategies: () => request<unknown[]>('/strategies'),
+  getRiskState: (env: string) => request<unknown>(`/risk?env=${env}`),
+  triggerEmergencyShutdown: (env: string, reason: string) =>
+    request<unknown>(`/risk/emergency-shutdown?env=${env}`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  getBrokerStatus: () => request<unknown>('/broker/status'),
+  connectBroker: () => request<unknown>('/broker/connect', { method: 'POST' }),
+  confirmLive2fa: (totp_code: string, acknowledge_risk: boolean) =>
+    request<{ liveConfirmed: boolean; warning: string }>('/broker/live-confirm', {
+      method: 'POST',
+      body: JSON.stringify({ totp_code, acknowledge_risk }),
+    }),
+  getBrokerSettings: () => request<BrokerSettingsMasked>('/settings/broker'),
+  saveBrokerSettings: (payload: {
+    client_code: string;
+    api_key: string;
+    pin: string;
+    totp_secret: string;
+    static_ipv4: string;
+    max_ops: number;
+  }) =>
+    request<BrokerSettingsMasked>('/settings/broker', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  runBacktest: (payload: unknown) =>
+    request<unknown>('/engines/backtest', { method: 'POST', body: JSON.stringify(payload) }),
+  getSavedCapital: () =>
+    request<{ user_email: string; saved_capital_inr: number; risk_per_trade_1pct_inr: number; updated_at: string }>(
+      '/autotrade/capital'
+    ),
+  updateSavedCapital: (saved_capital_inr: number) =>
+    request<{ user_email: string; saved_capital_inr: number; risk_per_trade_1pct_inr: number; updated_at: string }>(
+      '/autotrade/capital',
+      { method: 'PUT', body: JSON.stringify({ saved_capital_inr }) }
+    ),
+  runAutotrade: (payload: unknown) =>
+    request<AutotradeResult>('/autotrade/run', { method: 'POST', body: JSON.stringify(payload) }),
+  modifyVwapSlTarget: (payload: unknown) =>
+    request<unknown>('/autotrade/modify-sl-target', { method: 'POST', body: JSON.stringify(payload) }),
+  squareOff315pm: (execution_mode: 'PAPER' | 'LIVE') =>
+    request<unknown>('/autotrade/square-off', {
+      method: 'POST',
+      body: JSON.stringify({ execution_mode, current_hhmm: '15:15' }),
+    }),
+  analyzeMarket: (payload: unknown) =>
+    request<unknown>('/engines/market-intel', { method: 'POST', body: JSON.stringify(payload) }),
+  getLeaderboard: () => request<unknown[]>('/engines/leaderboard'),
+  getAiAnalyst: (env: string) => request<unknown>(`/engines/ai-analyst?env=${env}`),
+  getAuditLogs: () => request<unknown[]>('/audit-logs'),
+  connectWebSocket: (onEvent: (evt: { event: string; data: unknown }) => void) => {
+    const ws = new WebSocket(resolveWsUrl());
+    ws.onmessage = (msg) => {
+      try {
+        onEvent(JSON.parse(msg.data));
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    return ws;
+  },
+};

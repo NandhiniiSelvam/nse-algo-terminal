@@ -1,0 +1,145 @@
+import os
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./test_autotrader.db"
+os.environ["REDIS_URL"] = "memory://"
+os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-bytes-long"
+
+from app.core.config import get_settings  # noqa: E402
+from app.db.redis_state import redis_state  # noqa: E402
+from app.db.seed import seed_initial_data  # noqa: E402
+from app.db.session import get_engine, get_session_factory, init_db  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+async def setup_autotrade_db():
+    if os.path.exists("test_autotrader.db"):
+        os.remove("test_autotrader.db")
+    get_settings.cache_clear()
+    await init_db()
+    await redis_state.connect()
+    factory = get_session_factory()
+    async with factory() as session:
+        await seed_initial_data(session)
+    yield
+    await redis_state.close()
+    await get_engine().dispose()
+    if os.path.exists("test_autotrader.db"):
+        os.remove("test_autotrader.db")
+
+
+async def _auth_headers(client: AsyncClient) -> dict[str, str]:
+    s = get_settings()
+    r = await client.post("/api/v1/auth/login", json={"email": s.DEFAULT_OPERATOR_EMAIL, "password": s.DEFAULT_OPERATOR_PASSWORD})
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def _vwap_pullback_candles():
+    # Rising session from 09:15 to 10:30, then pullback touching VWAP and closing above with volume surge
+    bars = [
+        {"timestamp": "2026-12-14 09:15", "open": 1000, "high": 1008, "low": 998, "close": 1005, "volume": 100000},
+        {"timestamp": "2026-12-14 09:30", "open": 1005, "high": 1012, "low": 1003, "close": 1010, "volume": 100000},
+        {"timestamp": "2026-12-14 09:45", "open": 1010, "high": 1016, "low": 1008, "close": 1014, "volume": 100000},
+        {"timestamp": "2026-12-14 10:00", "open": 1014, "high": 1018, "low": 1010, "close": 1012, "volume": 95000},
+        {"timestamp": "2026-12-14 10:15", "open": 1012, "high": 1015, "low": 1007, "close": 1011, "volume": 90000},
+        {"timestamp": "2026-12-14 10:30", "open": 1011, "high": 1016, "low": 1008, "close": 1015, "volume": 180000},
+    ]
+    return bars
+
+
+@pytest.mark.asyncio
+async def test_capital_persistence_and_strategy1_vwap_pullback():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = await _auth_headers(client)
+
+        # 1. Read default saved capital (100,000) then update to 200,000
+        cap0 = await client.get("/api/v1/autotrade/capital")
+        assert cap0.status_code == 200
+        assert cap0.json()["saved_capital_inr"] == 100000.0
+
+        cap1 = await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 200000.0}, headers=headers)
+        assert cap1.status_code == 200
+        assert cap1.json()["saved_capital_inr"] == 200000.0
+        assert cap1.json()["risk_per_trade_1pct_inr"] == 2000.0
+
+        # 2. Run autotrader -> must use updated 200,000 capital and select Strategy 1 (VWAP Pullback)
+        res = await client.post(
+            "/api/v1/autotrade/run",
+            json={
+                "symbol": "RELIANCE-EQ",
+                "candles": _vwap_pullback_candles(),
+                "daily_turnover_inr": 800_000_000.0,
+                "major_news_event": False,
+                "execution_mode": "PAPER",
+            },
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["capital"] == 200000.0
+        assert data["strategy_used"] == "VWAP Pullback"
+        assert data["risk_per_trade"] == 2000.0
+        assert data["direction"] == "BUY"
+        assert data["trade_valid"] is True
+        assert data["failover_triggered"] is False
+        assert data["angel_one_api"]["slManagement"] == "DYNAMIC_VWAP_MODIFY"
+
+
+@pytest.mark.asyncio
+async def test_failover_to_1h_breakout_and_no_valid_trade_today():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Time after 11:30 AM (12:00) -> Strategy 1 fails over to Strategy 2 (1-Hour Breakout)
+        breakout_candles = [
+            {"timestamp": "2026-12-14 09:15", "open": 1000, "high": 1012, "low": 996, "close": 1008, "volume": 100000},
+            {"timestamp": "2026-12-14 09:30", "open": 1008, "high": 1016, "low": 1004, "close": 1014, "volume": 100000},
+            {"timestamp": "2026-12-14 10:00", "open": 1014, "high": 1020, "low": 1010, "close": 1018, "volume": 100000},
+            {"timestamp": "2026-12-14 10:30", "open": 1018, "high": 1025, "low": 1016, "close": 1024, "volume": 110000},
+            {"timestamp": "2026-12-14 12:00", "open": 1024, "high": 1034, "low": 1022, "close": 1032, "volume": 120000},
+        ]
+        r2 = await client.post(
+            "/api/v1/autotrade/run",
+            json={"symbol": "INFY-EQ", "candles": breakout_candles, "execution_mode": "PAPER"},
+        )
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["strategy_used"] == "1-Hour Breakout"
+        assert d2["failover_triggered"] is True
+        assert d2["trade_valid"] is True
+        assert d2["direction"] == "BUY"
+        assert d2["stop_loss"] == round(d2["entry_price"] - 15.0, 2)
+        assert d2["target"] == round(d2["entry_price"] + 30.0, 2)
+
+        # 2. Both fail (news event blocks S1, price inside 1h range blocks S2) -> "No valid trade today"
+        flat_candles = [
+            {"timestamp": "2026-12-14 09:15", "open": 1000, "high": 1025, "low": 990, "close": 1005, "volume": 100000},
+            {"timestamp": "2026-12-14 10:00", "open": 1005, "high": 1020, "low": 995, "close": 1008, "volume": 100000},
+            {"timestamp": "2026-12-14 12:00", "open": 1008, "high": 1015, "low": 1002, "close": 1010, "volume": 90000},
+        ]
+        r3 = await client.post(
+            "/api/v1/autotrade/run",
+            json={"symbol": "INFY-EQ", "candles": flat_candles, "major_news_event": True, "execution_mode": "PAPER"},
+        )
+        assert r3.status_code == 200
+        d3 = r3.json()
+        assert d3["strategy_used"] == "None"
+        assert d3["trade_valid"] is False
+        assert d3["message"] == "No valid trade today"
+
+        # 3. Dynamic VWAP modify & 3:15 PM auto square-off endpoints
+        mod = await client.post(
+            "/api/v1/autotrade/modify-sl-target",
+            json={
+                "broker_order_id": "AO-123",
+                "symbol": "RELIANCE-EQ",
+                "quantity": 10,
+                "new_sl": 1012.0,
+                "new_target": 1030.0,
+            },
+        )
+        assert mod.status_code == 200
+        assert mod.json()["status"] == "MODIFIED_OK"
+
+        sq = await client.post("/api/v1/autotrade/square-off", json={"execution_mode": "PAPER", "current_hhmm": "15:15"})
+        assert sq.status_code == 200
+        assert sq.json()["triggered"] is True

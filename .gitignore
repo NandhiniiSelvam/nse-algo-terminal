@@ -1,0 +1,21 @@
+# Secrets & Local Env (NEVER commit!)
+.env
+.env.local
+.env.*.local
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+*.log
+
+# Python / Backend
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+scrip_master_cache.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db

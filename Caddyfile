@@ -1,0 +1,5 @@
+# Replace {$DOMAIN} with your real domain (e.g. algo.yourdomain.com) for automatic Let's Encrypt HTTPS
+{$DOMAIN:localhost} {
+    encode gzip
+    reverse_proxy frontend:80
+}
