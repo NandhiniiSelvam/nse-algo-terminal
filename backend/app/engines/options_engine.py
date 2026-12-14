@@ -106,7 +106,7 @@ def compute_defined_risk_spread_payoff(
 
 def assemble_option_chain(
     spot: float,
-    underlying: Literal["NIFTY", "BANKNIFTY"],
+    underlying: Literal["NIFTY", "BANKNIFTY", "SENSEX"],
     expiry: str,
     ticks_by_strike: List[Dict],
     days_to_expiry: float = 3.0,

@@ -70,9 +70,20 @@ def test_normalize_yahoo_and_angelone_candles():
 
 
 @pytest.mark.asyncio
-async def test_market_symbols_endpoint():
+async def test_market_symbols_and_nifty_sensex_option_chains():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         r = await client.get("/api/v1/market/symbols")
         assert r.status_code == 200
         symbols = {x["symbol"] for x in r.json()}
-        assert "RELIANCE-EQ" in symbols and "NIFTY 50" in symbols and len(symbols) == len(SYMBOL_REGISTRY)
+        assert "NIFTY 50" in symbols and "SENSEX" in symbols and len(symbols) == len(SYMBOL_REGISTRY)
+
+        # Verify NIFTY (NFO) & SENSEX (BFO) option chain generation
+        n_chain = await client.get("/api/v1/market/option-chain?underlying=NIFTY&spot_override=24380")
+        assert n_chain.status_code == 200
+        nd = n_chain.json()
+        assert nd["exchange"] == "NFO" and nd["atmStrike"] == 24400 and len(nd["rows"]) == 11
+
+        s_chain = await client.get("/api/v1/market/option-chain?underlying=SENSEX&spot_override=80450")
+        assert s_chain.status_code == 200
+        sd = s_chain.json()
+        assert sd["exchange"] == "BFO" and sd["lotSize"] == 20 and len(sd["rows"]) == 11

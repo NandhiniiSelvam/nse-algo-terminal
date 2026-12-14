@@ -48,8 +48,8 @@ export const DashboardPage: React.FC = () => {
 
   const [editingCapital, setEditingCapital] = useState(false);
   const [capitalInput, setCapitalInput] = useState(String(savedCapitalInr));
-  const [chartSymbol, setChartSymbol] = useState('RELIANCE-EQ');
-  const [chartInterval, setChartInterval] = useState<'5m' | '15m' | '1h'>('15m');
+  const [chartSymbol, setChartSymbol] = useState('NIFTY 50');
+  const [chartInterval, setChartInterval] = useState<'5m' | '15m' | '1h'>('5m');
   const [liveCandles, setLiveCandles] = useState<CandlePoint[]>(DEMO_NIFTY_CANDLES);
   const [feedLabel, setFeedLabel] = useState<string>('DEMO SAMPLE (Connect Backend for Live NSE)');
   const [livePriceInfo, setLivePriceInfo] = useState<{ price: number; changePct: number } | null>(null);
@@ -303,14 +303,15 @@ export const DashboardPage: React.FC = () => {
                 }}
                 className="rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 font-mono text-slate-100"
               >
+                <option value="NIFTY 50">NIFTY 50 (NSE)</option>
+                <option value="SENSEX">SENSEX (BSE)</option>
+                <option value="BANKNIFTY">BANKNIFTY (NSE)</option>
                 <option value="RELIANCE-EQ">RELIANCE-EQ</option>
                 <option value="HDFCBANK-EQ">HDFCBANK-EQ</option>
                 <option value="INFY-EQ">INFY-EQ</option>
                 <option value="TCS-EQ">TCS-EQ</option>
                 <option value="ICICIBANK-EQ">ICICIBANK-EQ</option>
                 <option value="SBIN-EQ">SBIN-EQ</option>
-                <option value="NIFTY 50">NIFTY 50</option>
-                <option value="BANKNIFTY">BANKNIFTY</option>
               </select>
               <select
                 value={chartInterval}

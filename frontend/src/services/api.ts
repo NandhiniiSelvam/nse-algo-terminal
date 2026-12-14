@@ -80,6 +80,46 @@ export interface BackendHealth {
   sebiCaps: { maxOrdersPerSecond: number; candleRps: number };
 }
 
+export interface OptionChainSide {
+  token: string;
+  symbol: string;
+  underlying: 'NIFTY' | 'SENSEX';
+  strike: number;
+  optionType: 'CE' | 'PE';
+  moneyness: string;
+  expiry: string;
+  lotSize: number;
+  ltp: number;
+  bid: number;
+  ask: number;
+  spreadPct: number;
+  iv: number;
+  delta: number;
+  gamma: number;
+  theta: number;
+  vega: number;
+}
+
+export interface LiveOptionChainResponse {
+  underlying: 'NIFTY' | 'SENSEX';
+  exchange: 'NFO' | 'BFO';
+  spot: number;
+  atmStrike: number;
+  expiry: string;
+  lotSize: number;
+  source: string;
+  spotSource?: string;
+  rows: {
+    strike: number;
+    isAtm: boolean;
+    exchange: string;
+    expiry: string;
+    lotSize: number;
+    ce: OptionChainSide;
+    pe: OptionChainSide;
+  }[];
+}
+
 export interface RealNseCandlesResponse {
   symbol: string;
   name: string;
@@ -189,6 +229,8 @@ export const backendApi = {
     request<RealNseCandlesResponse>(
       `/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`
     ),
+  getLiveOptionChain: (underlying: 'NIFTY' | 'SENSEX') =>
+    request<LiveOptionChainResponse>(`/market/option-chain?underlying=${underlying}`),
   runAutotradeOnRealNse: (symbol: string, interval: '5m' | '15m' = '15m', executionMode: 'PAPER' | 'LIVE' = 'PAPER') =>
     request<{
       feedSource: string;

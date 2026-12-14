@@ -21,7 +21,10 @@ class ScripMasterService:
 
     def load_records(self, records: List[Dict[str, Any]], source: str = "CACHE") -> int:
         self._records = [
-            r for r in records if r.get("exch_seg") in ("NFO", "NSE") and r.get("instrumenttype") in ("OPTIDX", "OPTSTK", "FUTIDX", "")
+            r
+            for r in records
+            if r.get("exch_seg") in ("NFO", "NSE", "BFO", "BSE")
+            and r.get("instrumenttype") in ("OPTIDX", "OPTSTK", "FUTIDX", "")
         ]
         self.source = source
         return len(self._records)
@@ -31,7 +34,7 @@ class ScripMasterService:
             resp = await client.get(SCRIP_MASTER_URL)
             resp.raise_for_status()
             raw = resp.json()
-        filtered = [r for r in raw if r.get("exch_seg") in ("NFO", "NSE")]
+        filtered = [r for r in raw if r.get("exch_seg") in ("NFO", "NSE", "BFO", "BSE")]
         LOCAL_CACHE_PATH.write_text(json.dumps(filtered[:25000]), encoding="utf-8")
         count = self.load_records(filtered, source="ANGELONE_LIVE_MASTER")
         from datetime import datetime, timezone
@@ -45,10 +48,11 @@ class ScripMasterService:
         expiry: Optional[str] = None,
         limit: int = 30,
     ) -> List[Dict[str, Any]]:
+        target_seg = "BFO" if underlying.upper() == "SENSEX" else "NFO"
         matches = [
             r
             for r in self._records
-            if r.get("exch_seg") == "NFO"
+            if r.get("exch_seg") == target_seg
             and r.get("name", "").upper() == underlying.upper()
             and r.get("instrumenttype") == "OPTIDX"
             and (expiry is None or r.get("expiry") == expiry)

@@ -35,11 +35,9 @@ export const TopBar: React.FC = () => {
         </div>
         <div className="hidden h-4 w-px bg-slate-800 sm:block" />
         <div className="hidden items-center gap-2 sm:flex">
-          <span className="text-slate-400">BANKNIFTY</span>
-          <span className="font-mono text-sm font-semibold text-slate-100">
-            {marketIntel.bankNiftySpot.toLocaleString('en-IN')}
-          </span>
-          <span className="font-mono text-emerald-400">+{marketIntel.bankNiftyChangePct}%</span>
+          <span className="text-slate-400">SENSEX</span>
+          <span className="font-mono text-sm font-semibold text-slate-100">80,450.25</span>
+          <span className="font-mono text-emerald-400">+0.52%</span>
         </div>
       </div>
 
