@@ -1,10 +1,43 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, RefreshCw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Activity, Bot, CheckCircle2, Clock, Power, RefreshCw, ShieldCheck } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { DEMO_NIFTY_CANDLES } from '../data/demoData';
 import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { backendApi, isBackendConfigured, LiveOptionChainResponse, OptionChainSide } from '../services/api';
+import { AutotradeResult, backendApi, isBackendConfigured, LiveOptionChainResponse } from '../services/api';
+import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
+
+interface AutoDeployedPosition {
+  id: string;
+  market: 'NIFTY' | 'SENSEX';
+  symbol: 'NIFTY 50' | 'SENSEX';
+  strategyUsed: 'VWAP Pullback' | '1-Hour Breakout';
+  signalBias: 'LONG' | 'SHORT';
+  entryPrice: number;
+  currentPrice: number;
+  stopLoss: number;
+  target: number;
+  quantity: number;
+  unrealizedPnl: number;
+  slMode: 'DYNAMIC_VWAP_MODIFY' | 'FIXED_15_30_RR';
+  barTimestamp: string;
+  deployedAt: string;
+  brokerOrderId: string;
+}
+
+interface AutoClosedTrade {
+  id: string;
+  market: 'NIFTY' | 'SENSEX';
+  strategyUsed: 'VWAP Pullback' | '1-Hour Breakout';
+  signalBias: 'LONG' | 'SHORT';
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  realizedPnl: number;
+  exitReason: 'Target Hit' | 'Stop-Loss Hit' | '3:15 PM Auto Square-Off' | '₹800 Daily Loss Guard';
+  barTimestamp: string;
+  closedAt: string;
+}
 
 function buildDemoChain(underlying: 'NIFTY' | 'SENSEX'): LiveOptionChainResponse {
   const spot = underlying === 'NIFTY' ? 24380 : 80450;
@@ -80,36 +113,286 @@ function buildDemoChain(underlying: 'NIFTY' | 'SENSEX'): LiveOptionChainResponse
   };
 }
 
+function getLatestVwap(candles: SimCandle[]): number {
+  let cumPv = 0;
+  let cumV = 0;
+  for (const c of candles) {
+    const tp = (c.high + c.low + c.close) / 3;
+    const vol = Math.max(c.volume, 1);
+    cumPv += tp * vol;
+    cumV += vol;
+  }
+  return cumV > 0 ? Number((cumPv / cumV).toFixed(2)) : candles[candles.length - 1]?.close ?? 0;
+}
+
+function extractHhmm(ts: string): string {
+  const clean = ts.replace('T', ' ');
+  return clean.includes(' ') ? clean.split(' ')[1].slice(0, 5) : clean.slice(0, 5);
+}
+
+function getCurrentIstHhmm(): string {
+  return new Date().toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export const TerminalPage: React.FC = () => {
-  const {
-    environment,
-    strategies,
-    minQualityScoreThreshold,
-    submitSimulatedOrder,
-    marketIntel,
-    riskState,
-    savedCapitalInr,
-  } = usePlatform();
+  const { environment, riskState, savedCapitalInr, pushNotification, triggerEmergencyShutdown } = usePlatform();
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>('NIFTY');
   const [interval, setIntervalTf] = useState<'1m' | '5m' | '15m' | '1h'>('5m');
-  const [refreshMs, setRefreshMs] = useState<number>(300000); // Default 5 minutes (300,000 ms)
+  const [refreshMs, setRefreshMs] = useState<number>(300000); // Default 5 minutes
   const [loading, setLoading] = useState<boolean>(false);
 
-  const [candles, setCandles] = useState<CandlePoint[]>(DEMO_NIFTY_CANDLES);
-  const [chartSource, setChartSource] = useState<string>('DEMO SAMPLE');
+  const [candles, setCandles] = useState<CandlePoint[]>(() => (isBackendConfigured() ? [] : DEMO_NIFTY_CANDLES));
+  const [chartSource, setChartSource] = useState<string>(
+    isBackendConfigured() ? 'CONNECTING LIVE FEED...' : 'DEMO SAMPLE'
+  );
   const [spotPrice, setSpotPrice] = useState<number>(24380);
   const [changePct, setChangePct] = useState<number>(0.64);
   const [chain, setChain] = useState<LiveOptionChainResponse>(() => buildDemoChain('NIFTY'));
-  const [selectedOption, setSelectedOption] = useState<OptionChainSide>(() => buildDemoChain('NIFTY').rows[4].ce);
 
-  const [strategyId, setStrategyId] = useState<string>(strategies[0].id);
-  const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET_MPP'>('LIMIT');
-  const [lots, setLots] = useState(1);
-  const [slPoints, setSlPoints] = useState(10);
-  const [targetPoints, setTargetPoints] = useState(25);
-  const [trailingSl, setTrailingSl] = useState(true);
-  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  // Automated Strategy Deployment State (No manual Buy/Sell)
+  const [autoDeployEnabled, setAutoDeployEnabled] = useState<boolean>(true);
+  const [lastScanAt, setLastScanAt] = useState<string>('Pending first scan');
+  const [latestEvaluation, setLatestEvaluation] = useState<AutotradeResult | null>(null);
+  const [openAutoPositions, setOpenAutoPositions] = useState<AutoDeployedPosition[]>([]);
+  const [closedAutoTrades, setClosedAutoTrades] = useState<AutoClosedTrade[]>([]);
+
+  const openPositionsRef = useRef<AutoDeployedPosition[]>([]);
+  const closedTradesRef = useRef<AutoClosedTrade[]>([]);
+  openPositionsRef.current = openAutoPositions;
+  closedTradesRef.current = closedAutoTrades;
+
+  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+
+  const evaluateAndManageAutoLifecycle = async (
+    targetMarket: 'NIFTY' | 'SENSEX',
+    tf: '1m' | '5m' | '15m' | '1h',
+    rawCandles: SimCandle[],
+    latestSpot: number
+  ) => {
+    const indexSymbol: 'NIFTY 50' | 'SENSEX' = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
+    const latestCandle = rawCandles[rawCandles.length - 1];
+    const barTimestamp = latestCandle?.timestamp ?? new Date().toISOString();
+    const barHhmm = extractHhmm(barTimestamp);
+    const istNowHhmm = getCurrentIstHhmm();
+    const isSquareOffTime = barHhmm >= '15:15' || (istNowHhmm >= '15:15' && istNowHhmm <= '15:35');
+
+    // 1. Auto-Monitor, Dynamically Trail VWAP SL, & Auto-Close Open Positions
+    const currentOpen = [...openPositionsRef.current];
+    const newlyClosed: AutoClosedTrade[] = [];
+    const survivingOpen: AutoDeployedPosition[] = [];
+    const currentVwap = rawCandles.length > 0 ? getLatestVwap(rawCandles) : latestSpot;
+
+    const realizedSoFar = closedTradesRef.current.reduce((acc, t) => acc + t.realizedPnl, 0);
+    let runningUnrealized = 0;
+
+    for (const pos of currentOpen) {
+      if (pos.market !== targetMarket) {
+        survivingOpen.push(pos);
+        runningUnrealized += pos.unrealizedPnl;
+        continue;
+      }
+
+      const markPrice = latestSpot || pos.currentPrice;
+      let updatedSl = pos.stopLoss;
+
+      // Dynamic SL modification for Strategy 1 (VWAP Pullback)
+      if (pos.strategyUsed === 'VWAP Pullback' && currentVwap > 0) {
+        if (pos.signalBias === 'LONG') {
+          const candidateSl = Number((currentVwap * 0.9995).toFixed(2));
+          if (candidateSl > updatedSl && candidateSl < markPrice) {
+            updatedSl = candidateSl;
+            if (isBackendConfigured() && environment !== 'DEMO') {
+              backendApi
+                .modifyVwapSlTarget({
+                  broker_order_id: pos.brokerOrderId,
+                  symbol: pos.symbol,
+                  quantity: pos.quantity,
+                  new_sl: updatedSl,
+                  new_target: pos.target,
+                  execution_mode: environment,
+                })
+                .catch(() => {});
+            }
+          }
+        } else {
+          const candidateSl = Number((currentVwap * 1.0005).toFixed(2));
+          if (candidateSl < updatedSl && candidateSl > markPrice) {
+            updatedSl = candidateSl;
+            if (isBackendConfigured() && environment !== 'DEMO') {
+              backendApi
+                .modifyVwapSlTarget({
+                  broker_order_id: pos.brokerOrderId,
+                  symbol: pos.symbol,
+                  quantity: pos.quantity,
+                  new_sl: updatedSl,
+                  new_target: pos.target,
+                  execution_mode: environment,
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      }
+
+      const pnl = Number(
+        ((pos.signalBias === 'LONG' ? markPrice - pos.entryPrice : pos.entryPrice - markPrice) * pos.quantity).toFixed(
+          2
+        )
+      );
+
+      let exitReason: AutoClosedTrade['exitReason'] | null = null;
+      let exitPrice = markPrice;
+
+      if (pos.signalBias === 'LONG' && markPrice >= pos.target) {
+        exitReason = 'Target Hit';
+        exitPrice = pos.target;
+      } else if (pos.signalBias === 'SHORT' && markPrice <= pos.target) {
+        exitReason = 'Target Hit';
+        exitPrice = pos.target;
+      } else if (pos.signalBias === 'LONG' && markPrice <= updatedSl) {
+        exitReason = 'Stop-Loss Hit';
+        exitPrice = updatedSl;
+      } else if (pos.signalBias === 'SHORT' && markPrice >= updatedSl) {
+        exitReason = 'Stop-Loss Hit';
+        exitPrice = updatedSl;
+      } else if (isSquareOffTime) {
+        exitReason = '3:15 PM Auto Square-Off';
+        exitPrice = markPrice;
+        if (isBackendConfigured() && environment !== 'DEMO') {
+          backendApi.squareOff315pm(environment).catch(() => {});
+        }
+      } else if (realizedSoFar + runningUnrealized + pnl <= -riskState.dailyMaxLossInr) {
+        exitReason = '₹800 Daily Loss Guard';
+        exitPrice = markPrice;
+        triggerEmergencyShutdown('Auto-deployed portfolio reached ₹800 daily loss limit');
+      }
+
+      if (exitReason) {
+        const realizedPnl = Number(
+          (
+            (pos.signalBias === 'LONG' ? exitPrice - pos.entryPrice : pos.entryPrice - exitPrice) *
+            pos.quantity
+          ).toFixed(2)
+        );
+        newlyClosed.push({
+          id: `cls-${Date.now()}-${pos.id}`,
+          market: pos.market,
+          strategyUsed: pos.strategyUsed,
+          signalBias: pos.signalBias,
+          entryPrice: pos.entryPrice,
+          exitPrice,
+          quantity: pos.quantity,
+          realizedPnl,
+          exitReason,
+          barTimestamp: pos.barTimestamp,
+          closedAt: new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST',
+        });
+        pushNotification({
+          severity: realizedPnl >= 0 ? 'SUCCESS' : 'WARNING',
+          category: 'TRADE_EXIT',
+          title: `Auto-Closed ${pos.symbol} (${exitReason})`,
+          message: `${pos.strategyUsed} exited @ ₹${exitPrice} | Net P&L: ₹${realizedPnl.toFixed(2)}`,
+        });
+      } else {
+        runningUnrealized += pnl;
+        survivingOpen.push({
+          ...pos,
+          currentPrice: markPrice,
+          stopLoss: updatedSl,
+          unrealizedPnl: pnl,
+        });
+      }
+    }
+
+    if (newlyClosed.length > 0) {
+      setClosedAutoTrades((prev) => [...newlyClosed, ...prev]);
+    }
+    setOpenAutoPositions(survivingOpen);
+
+    // 2. Run Automated Strategy Evaluation & Deploy Entry Automatically
+    let result: AutotradeResult | null = null;
+    if (isBackendConfigured() && environment !== 'DEMO') {
+      try {
+        const res = await backendApi.runAutotradeOnRealNse(
+          indexSymbol,
+          tf === '1h' ? '15m' : tf === '1m' ? '5m' : tf,
+          environment
+        );
+        result = res.autotradeResult;
+      } catch {
+        // Fallback to client-side engine with the fetched live candles
+      }
+    }
+
+    if (!result && rawCandles.length > 0) {
+      result = runClientAutotradeEngine({
+        symbol: indexSymbol,
+        savedCapital: savedCapitalInr,
+        candles: rawCandles,
+        dailyTurnoverCr: 1840,
+        majorNewsEvent: false,
+        mode: environment,
+      });
+    }
+
+    if (result) {
+      setLatestEvaluation(result);
+    }
+    setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
+
+    if (
+      !autoDeployEnabled ||
+      !result ||
+      !result.trade_valid ||
+      result.strategy_used === 'None' ||
+      result.direction === 'NONE' ||
+      isSquareOffTime ||
+      riskState.emergencyShutdownActive
+    ) {
+      return;
+    }
+
+    const alreadyOpenOnMarket = survivingOpen.some((p) => p.market === targetMarket);
+    const alreadyHandledBar =
+      survivingOpen.some((p) => p.barTimestamp === barTimestamp && p.market === targetMarket) ||
+      closedTradesRef.current.some((c) => c.barTimestamp === barTimestamp && c.market === targetMarket);
+
+    if (alreadyOpenOnMarket || alreadyHandledBar) {
+      return;
+    }
+
+    const newPosition: AutoDeployedPosition = {
+      id: `auto-${Date.now()}`,
+      market: targetMarket,
+      symbol: indexSymbol,
+      strategyUsed: result.strategy_used,
+      signalBias: result.direction === 'BUY' ? 'LONG' : 'SHORT',
+      entryPrice: result.entry_price,
+      currentPrice: latestSpot || result.entry_price,
+      stopLoss: result.stop_loss,
+      target: result.target,
+      quantity: result.quantity,
+      unrealizedPnl: 0,
+      slMode: result.strategy_used === 'VWAP Pullback' ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
+      barTimestamp,
+      deployedAt: new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST',
+      brokerOrderId: `${environment}-AUTO-${Math.floor(100000 + Math.random() * 900000)}`,
+    };
+
+    setOpenAutoPositions((prev) => [newPosition, ...prev]);
+    pushNotification({
+      severity: 'SUCCESS',
+      category: 'TRADE_ENTRY',
+      title: `Auto-Deployed ${result.strategy_used} (${indexSymbol})`,
+      message: `${newPosition.signalBias} ${result.quantity} qty @ ₹${result.entry_price} | SL ₹${result.stop_loss} · Target ₹${result.target}`,
+    });
+  };
 
   const fetchMarketAndChain = async (targetMarket: 'NIFTY' | 'SENSEX', tf: '1m' | '5m' | '15m' | '1h') => {
     const indexSymbol = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
@@ -117,8 +400,17 @@ export const TerminalPage: React.FC = () => {
       const demo = buildDemoChain(targetMarket);
       setChain(demo);
       setSpotPrice(demo.spot);
-      setSelectedOption(demo.rows[4].ce);
+      setCandles(DEMO_NIFTY_CANDLES);
       setChartSource('DEMO SAMPLE (Connect Backend in Angel One Setup)');
+      const simCandles: SimCandle[] = DEMO_NIFTY_CANDLES.map((c) => ({
+        timestamp: new Date(c.time * 1000).toISOString().slice(0, 16).replace('T', ' '),
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume ?? 100000,
+      }));
+      await evaluateAndManageAutoLifecycle(targetMarket, tf, simCandles, demo.spot);
       return;
     }
 
@@ -132,21 +424,24 @@ export const TerminalPage: React.FC = () => {
       setSpotPrice(candleRes.latestPrice);
       setChangePct(candleRes.changePct);
       setChartSource(
-        candleRes.source === 'ANGELONE_SMARTAPI' ? 'ANGEL ONE REAL-TIME' : 'REAL NSE/BSE FEED (5s Live Poll)'
+        candleRes.source === 'ANGELONE_SMARTAPI' ? 'ANGEL ONE REAL-TIME' : 'REAL NSE/BSE FEED (Live Poll)'
       );
       setChain(chainRes);
-      const atmRow = chainRes.rows.find((r) => r.isAtm) ?? chainRes.rows[Math.floor(chainRes.rows.length / 2)];
-      if (atmRow) {
-        setSelectedOption((prev) =>
-          prev.underlying === targetMarket
-            ? chainRes.rows.flatMap((r) => [r.ce, r.pe]).find((o) => o.symbol === prev.symbol) ?? atmRow.ce
-            : atmRow.ce
-        );
-      }
+
+      const simCandles: SimCandle[] = candleRes.candles.map((c) => ({
+        timestamp: c.timestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      }));
+      await evaluateAndManageAutoLifecycle(targetMarket, tf, simCandles, candleRes.latestPrice);
     } catch {
       const demo = buildDemoChain(targetMarket);
       setChain(demo);
       setSpotPrice(demo.spot);
+      setCandles((prev) => (prev.length > 0 ? prev : DEMO_NIFTY_CANDLES));
       setChartSource('DEMO SAMPLE (Start Backend for Live NIFTY/SENSEX)');
     } finally {
       setLoading(false);
@@ -161,45 +456,12 @@ export const TerminalPage: React.FC = () => {
     }, refreshMs);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [market, interval, refreshMs]);
+  }, [market, interval, refreshMs, autoDeployEnabled, savedCapitalInr]);
 
-  const quantity = lots * selectedOption.lotSize;
-  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
-  const plannedRiskInr = Number((slPoints * quantity).toFixed(2));
-  const plannedRewardInr = Number((targetPoints * quantity).toFixed(2));
-  const rrRatio = plannedRiskInr > 0 ? Number((plannedRewardInr / plannedRiskInr).toFixed(2)) : 0;
-
-  const qualityScore = useMemo(() => {
-    let score = 55;
-    if (marketIntel.allowNewEntries) score += 15;
-    if (selectedOption.spreadPct <= 0.6) score += 12;
-    if (plannedRiskInr <= onePctRisk) score += 10;
-    if (rrRatio >= 2) score += 8;
-    return Math.min(98, score);
-  }, [marketIntel.allowNewEntries, selectedOption.spreadPct, plannedRiskInr, onePctRisk, rrRatio]);
-
-  const handleOrder = (side: 'BUY' | 'SELL') => {
-    const strat = strategies.find((s) => s.id === strategyId);
-    const res = submitSimulatedOrder({
-      env: environment,
-      strategyName: strat?.name ?? 'Manual',
-      symbol: selectedOption.symbol,
-      side,
-      orderType,
-      quantity,
-      price: selectedOption.ltp,
-      triggerPrice: Number(Math.max(0.05, selectedOption.ltp - slPoints).toFixed(2)),
-      filledQty: quantity,
-      stage: 'FILLED_SL_ARMED',
-      tradeQualityScore: qualityScore,
-    });
-    setFeedback({
-      ok: res.accepted,
-      msg: res.accepted
-        ? `${side} ${quantity} ${selectedOption.symbol} (${chain.exchange}) @ ₹${selectedOption.ltp} recorded in ${environment} ledger.`
-        : res.reason ?? 'Order rejected by risk gate.',
-    });
-  };
+  const s1Active = latestEvaluation?.strategy_used === 'VWAP Pullback' && latestEvaluation.trade_valid;
+  const s2Active = latestEvaluation?.strategy_used === '1-Hour Breakout' && latestEvaluation.trade_valid;
+  const totalAutoRealized = closedAutoTrades.reduce((acc, t) => acc + t.realizedPnl, 0);
+  const totalAutoUnrealized = openAutoPositions.reduce((acc, p) => acc + p.unrealizedPnl, 0);
 
   return (
     <div className="mx-auto max-w-7xl space-y-5">
@@ -273,16 +535,16 @@ export const TerminalPage: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        {/* Left: Live Running Chart + CE/PE Option Chain */}
+        {/* Left: Live Running Chart (Locked Viewport Position) + Read-Only CE/PE Chain */}
         <div className="space-y-5 xl:col-span-8">
           <PriceChart
             candles={candles}
-            height={320}
+            height={340}
             resetViewKey={`${market}-${interval}`}
-            title={`${market === 'NIFTY' ? 'NIFTY 50' : 'BSE SENSEX'} (${interval}) — Live Chart & VWAP`}
+            title={`${market === 'NIFTY' ? 'NIFTY 50' : 'BSE SENSEX'} (${interval}) — Live Chart & VWAP (Position Locked)`}
           />
 
-          {/* Side-by-Side CE | Strike | PE Option Chain */}
+          {/* Side-by-Side CE | Strike | PE Option Chain (Monitored Only — No Manual Buy/Sell) */}
           <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -291,7 +553,7 @@ export const TerminalPage: React.FC = () => {
                 </h2>
                 <p className="text-[11px] text-slate-400">{chain.source}</p>
               </div>
-              <span className="font-mono text-[11px] text-cyan-400">Click any CE or PE price to trade</span>
+              <StatusBadge label="Auto-Monitored · Manual Buy/Sell Hidden" variant="cyan" />
             </div>
 
             <div className="overflow-x-auto">
@@ -312,33 +574,11 @@ export const TerminalPage: React.FC = () => {
                     <tr key={r.strike} className={r.isAtm ? 'bg-cyan-500/10' : 'hover:bg-slate-800/30'}>
                       <td className="py-2 text-slate-400">{r.ce.delta}</td>
                       <td className="py-2 text-slate-400">{r.ce.iv}%</td>
-                      <td className="py-2">
-                        <button
-                          onClick={() => setSelectedOption(r.ce)}
-                          className={`rounded px-2.5 py-1 font-semibold transition ${
-                            selectedOption.symbol === r.ce.symbol
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/25'
-                          }`}
-                        >
-                          ₹{r.ce.ltp.toFixed(2)}
-                        </button>
-                      </td>
+                      <td className="py-2 font-semibold text-emerald-300">₹{r.ce.ltp.toFixed(2)}</td>
                       <td className="bg-slate-900/70 py-2 font-bold text-slate-100">
                         {r.strike} {r.isAtm && <span className="ml-1 text-[9px] text-cyan-400">ATM</span>}
                       </td>
-                      <td className="py-2">
-                        <button
-                          onClick={() => setSelectedOption(r.pe)}
-                          className={`rounded px-2.5 py-1 font-semibold transition ${
-                            selectedOption.symbol === r.pe.symbol
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-rose-500/10 text-rose-300 hover:bg-rose-500/25'
-                          }`}
-                        >
-                          ₹{r.pe.ltp.toFixed(2)}
-                        </button>
-                      </td>
+                      <td className="py-2 font-semibold text-rose-300">₹{r.pe.ltp.toFixed(2)}</td>
                       <td className="py-2 text-slate-400">{r.pe.iv}%</td>
                       <td className="py-2 text-slate-400">{r.pe.delta}</td>
                     </tr>
@@ -349,158 +589,204 @@ export const TerminalPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: NIFTY / SENSEX Option Order Ticket */}
+        {/* Right: Deployed Strategies & Automatic Entry/Exit Panel (No Buy/Sell Options) */}
         <div className="space-y-4 xl:col-span-4">
           <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-5">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div>
-                <div className="font-mono text-sm font-bold text-slate-100">{selectedOption.symbol}</div>
-                <div className="text-[11px] text-slate-400">
-                  {chain.exchange} · Lot {selectedOption.lotSize} · {selectedOption.moneyness}
+              <div className="flex items-center gap-2">
+                <Bot className="h-4 w-4 text-cyan-400" />
+                <div>
+                  <h2 className="text-sm font-bold text-slate-100">Deployed Strategies</h2>
+                  <div className="text-[11px] text-slate-400">
+                    Auto-Deploys &amp; Auto-Closes ({environment})
+                  </div>
                 </div>
               </div>
-              <div className="text-right font-mono">
-                <div className="text-lg font-bold text-cyan-300">₹{selectedOption.ltp.toFixed(2)}</div>
-                <div className="text-[10px] text-slate-400">Spread {selectedOption.spreadPct}%</div>
+              <button
+                type="button"
+                onClick={() => setAutoDeployEnabled((v) => !v)}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-[11px] font-bold transition ${
+                  autoDeployEnabled
+                    ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40'
+                    : 'bg-slate-800 text-slate-400 border border-slate-700'
+                }`}
+              >
+                <Power className="h-3.5 w-3.5" />
+                {autoDeployEnabled ? 'AUTO ON' : 'PAUSED'}
+              </button>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-[#090d16] p-3 font-mono text-[11px]">
+              <div>
+                <div className="text-slate-400">Saved Capital</div>
+                <div className="font-bold text-slate-100">₹{savedCapitalInr.toLocaleString('en-IN')}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">1% Risk / Trade</div>
+                <div className="font-bold text-cyan-300">₹{onePctRisk.toLocaleString('en-IN')}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Auto P&amp;L</div>
+                <div
+                  className={`font-bold ${
+                    totalAutoRealized + totalAutoUnrealized >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {totalAutoRealized + totalAutoUnrealized >= 0 ? '+' : ''}₹
+                  {(totalAutoRealized + totalAutoUnrealized).toFixed(2)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Last Scan</div>
+                <div className="text-slate-200">{lastScanAt}</div>
               </div>
             </div>
 
-            <div className="mt-4 space-y-3 text-xs">
-              <div>
-                <label className="mb-1 block text-slate-400">Strategy</label>
-                <select
-                  value={strategyId}
-                  onChange={(e) => setStrategyId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2 text-slate-100"
-                >
-                  {strategies.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
+            {/* Strategy Cards */}
+            <div className="mt-3 space-y-2.5">
+              <div
+                className={`rounded-lg border p-3 ${
+                  s1Active ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-slate-800 bg-[#090d16]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-100">1. VWAP Pullback (Primary)</span>
+                  <StatusBadge
+                    label={
+                      !autoDeployEnabled
+                        ? 'PAUSED'
+                        : s1Active
+                          ? 'DEPLOYED'
+                          : latestEvaluation?.failover_triggered
+                            ? 'FAILOVER → S2'
+                            : 'SCANNING'
+                    }
+                    variant={s1Active ? 'emerald' : 'cyan'}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  9:45–11:30 AM · Dynamic VWAP SL &amp; 1:2.5 Target · Auto-modifies SL via Angel One
+                </p>
+              </div>
+
+              <div
+                className={`rounded-lg border p-3 ${
+                  s2Active ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-slate-800 bg-[#090d16]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-100">2. 1-Hour Breakout (Failover)</span>
+                  <StatusBadge
+                    label={!autoDeployEnabled ? 'PAUSED' : s2Active ? 'DEPLOYED' : 'ARMED'}
+                    variant={s2Active ? 'emerald' : 'amber'}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  10:15 AM–3:15 PM · EMA(5/12) + RSI(14) · Fixed 15 pt SL / 30 pt Target (1:2)
+                </p>
+              </div>
+            </div>
+
+            {/* Latest Engine Decision */}
+            <div className="mt-3 rounded-lg border border-slate-800 bg-[#090d16] p-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-200">Engine Decision ({market})</span>
+                <span className="font-mono text-[11px] text-cyan-300">
+                  {latestEvaluation?.trade_valid
+                    ? `${latestEvaluation.strategy_used} (${latestEvaluation.direction === 'BUY' ? 'LONG' : 'SHORT'})`
+                    : 'No valid trade today'}
+                </span>
+              </div>
+              {latestEvaluation && latestEvaluation.logs.length > 0 && (
+                <div className="mt-1.5 max-h-24 space-y-0.5 overflow-y-auto font-mono text-[10px] text-slate-400">
+                  {latestEvaluation.logs.slice(-3).map((line, i) => (
+                    <div key={i}>• {line}</div>
                   ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-slate-400">Order Type</label>
-                  <select
-                    value={orderType}
-                    onChange={(e) => setOrderType(e.target.value as 'LIMIT' | 'MARKET_MPP')}
-                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-2 text-slate-100"
-                  >
-                    <option value="LIMIT">LIMIT</option>
-                    <option value="MARKET_MPP">MARKET (MPP)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-slate-400">Lots (Qty {quantity})</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={lots}
-                    onChange={(e) => setLots(Math.max(1, Number(e.target.value)))}
-                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2 font-mono text-slate-100"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-slate-400">Stop Loss (pts)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={1}
-                    value={slPoints}
-                    onChange={(e) => setSlPoints(Math.max(1, Number(e.target.value)))}
-                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2 font-mono text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-slate-400">Target (pts)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={1}
-                    value={targetPoints}
-                    onChange={(e) => setTargetPoints(Math.max(1, Number(e.target.value)))}
-                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2 font-mono text-slate-100"
-                  />
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 text-slate-300">
-                <input type="checkbox" checked={trailingSl} onChange={(e) => setTrailingSl(e.target.checked)} />
-                <span>Arm Trailing SL (Auto Square-Off 3:15 PM)</span>
-              </label>
-
-              <div className="space-y-1 rounded-lg border border-slate-800 bg-[#090d16] p-3 font-mono text-[11px]">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Planned Risk:</span>
-                  <span className={plannedRiskInr > onePctRisk ? 'text-rose-400' : 'text-emerald-400'}>
-                    ₹{plannedRiskInr} (1% Cap ₹{onePctRisk})
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Target / R:R:</span>
-                  <span className="text-cyan-300">
-                    ₹{plannedRewardInr} (1:{rrRatio})
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Quality Score:</span>
-                  <span className={qualityScore >= minQualityScoreThreshold ? 'text-emerald-400' : 'text-amber-400'}>
-                    {qualityScore}/100 (Min {minQualityScoreThreshold})
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Greeks (Δ / Θ):</span>
-                  <span>
-                    {selectedOption.delta} / {selectedOption.theta}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  onClick={() => handleOrder('BUY')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2.5 font-semibold text-white hover:bg-emerald-500"
-                >
-                  <Zap className="h-3.5 w-3.5" /> BUY ({environment})
-                </button>
-                <button
-                  onClick={() => handleOrder('SELL')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 py-2.5 font-semibold text-rose-300 hover:bg-rose-500/25"
-                >
-                  <ShieldAlert className="h-3.5 w-3.5" /> SELL (Guarded)
-                </button>
-              </div>
-
-              {feedback && (
-                <div
-                  className={`rounded-lg border p-2.5 text-[11px] ${
-                    feedback.ok
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                      : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
-                  }`}
-                >
-                  {feedback.msg}
                 </div>
               )}
             </div>
           </div>
 
+          {/* Auto-Managed Open Positions (No Manual Close or Buy/Sell Needed) */}
+          <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                Auto-Open Positions ({openAutoPositions.length})
+              </div>
+              <span className="font-mono text-[10px] text-slate-400">Auto-closes on SL / Target / 3:15 PM</span>
+            </div>
+
+            {openAutoPositions.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 py-4 text-center text-[11px] text-slate-400">
+                No active auto-deployed position. Waiting for next valid NIFTY/SENSEX signal.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {openAutoPositions.map((pos) => (
+                  <div key={pos.id} className="rounded-lg border border-slate-800 bg-[#090d16] p-3 font-mono text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-100">
+                        {pos.symbol} · {pos.signalBias} ({pos.quantity} qty)
+                      </span>
+                      <span className={pos.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                        {pos.unrealizedPnl >= 0 ? '+' : ''}₹{pos.unrealizedPnl.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[10px] text-cyan-300">
+                      {pos.strategyUsed} · {pos.slMode === 'DYNAMIC_VWAP_MODIFY' ? 'Dynamic VWAP SL' : 'Fixed 15/30'}
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-3 gap-1 text-[10px] text-slate-400">
+                      <div>Entry: ₹{pos.entryPrice}</div>
+                      <div className="text-rose-300">SL: ₹{pos.stopLoss}</div>
+                      <div className="text-emerald-300">Tgt: ₹{pos.target}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Auto-Closed Trades Log */}
+          <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-4">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+              <Clock className="h-4 w-4 text-cyan-400" />
+              Auto-Closed Trades ({closedAutoTrades.length})
+            </div>
+            {closedAutoTrades.length === 0 ? (
+              <div className="text-[11px] text-slate-500">
+                Trades closed automatically by Target, Stop-Loss, or 3:15 PM square-off appear here.
+              </div>
+            ) : (
+              <div className="max-h-36 space-y-1.5 overflow-y-auto font-mono text-[10px]">
+                {closedAutoTrades.map((t) => (
+                  <div key={t.id} className="flex items-center justify-between rounded border border-slate-800 bg-[#090d16] px-2.5 py-1.5">
+                    <div>
+                      <div className="text-slate-200">
+                        {t.market} {t.signalBias} · {t.strategyUsed}
+                      </div>
+                      <div className="text-slate-400">
+                        {t.exitReason} · ₹{t.entryPrice} → ₹{t.exitPrice}
+                      </div>
+                    </div>
+                    <span className={t.realizedPnl >= 0 ? 'font-bold text-emerald-400' : 'font-bold text-rose-400'}>
+                      {t.realizedPnl >= 0 ? '+' : ''}₹{t.realizedPnl.toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-4 text-xs">
             <div className="flex items-center gap-2 font-semibold text-slate-200">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              NIFTY & SENSEX Safety Controls
+              Autonomous NIFTY &amp; SENSEX Controls
             </div>
             <ul className="mt-2 space-y-1 text-[11px] text-slate-400">
-              <li>• NIFTY uses NFO (Lot 75) · SENSEX uses BFO (Lot 20)</li>
-              <li>• Naked option selling blocked by default</li>
-              <li>• Centralized ₹{riskState.dailyMaxLossInr} daily loss guard active</li>
+              <li>• Fully automatic strategy deployment (manual Buy/Sell hidden)</li>
+              <li>• Auto-closes on Target, Stop-Loss, ₹{riskState.dailyMaxLossInr} Loss Cap, or 3:15 PM IST</li>
+              <li>• Chart zoom &amp; scroll position stays locked during auto-refresh</li>
             </ul>
           </div>
         </div>

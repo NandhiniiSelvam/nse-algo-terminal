@@ -43,15 +43,27 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
   const lastResetKeyRef = useRef<string | undefined>(undefined);
   const hasInitializedRef = useRef<boolean>(false);
   const firstTimeRef = useRef<number | null>(null);
+  const lastRangeStartRef = useRef<number | null>(null);
+  const lastRangeEndRef = useRef<number | null>(null);
   const lastCountRef = useRef<number>(0);
+  const userSavedTimeRangeRef = useRef<{ from: UTCTimestamp; to: UTCTimestamp } | null>(null);
+  const isApplyingDataRef = useRef<boolean>(false);
 
   const focusLatestCandles = (count: number) => {
     const chart = chartRef.current;
     if (!chart || count === 0) return;
     const visibleBars = Math.min(55, count);
+    isApplyingDataRef.current = true;
     chart.timeScale().setVisibleLogicalRange({
       from: Math.max(0, count - visibleBars),
       to: count + 3,
+    });
+    const r = chart.timeScale().getVisibleRange();
+    if (r) {
+      userSavedTimeRangeRef.current = { from: r.from as UTCTimestamp, to: r.to as UTCTimestamp };
+    }
+    window.requestAnimationFrame(() => {
+      isApplyingDataRef.current = false;
     });
   };
 
@@ -110,6 +122,15 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
     vwapSeriesRef.current = vwapLine;
     volumeSeriesRef.current = volumeSeries;
 
+    const handleVisibleTimeRange = (range: { from: unknown; to: unknown } | null) => {
+      if (isApplyingDataRef.current || !range) return;
+      userSavedTimeRangeRef.current = {
+        from: range.from as UTCTimestamp,
+        to: range.to as UTCTimestamp,
+      };
+    };
+    chart.timeScale().subscribeVisibleTimeRangeChange(handleVisibleTimeRange);
+
     const handleResize = () => {
       if (containerRef.current && chartRef.current) {
         chartRef.current.applyOptions({ width: containerRef.current.clientWidth });
@@ -118,6 +139,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
     window.addEventListener('resize', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(handleVisibleTimeRange);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -125,11 +147,14 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
       volumeSeriesRef.current = null;
       hasInitializedRef.current = false;
       firstTimeRef.current = null;
+      lastRangeStartRef.current = null;
+      lastRangeEndRef.current = null;
       lastCountRef.current = 0;
+      userSavedTimeRangeRef.current = null;
     };
   }, [height]);
 
-  // Update data in-place without zooming out or jumping to older candles
+  // Update data in-place without zooming out or jumping away from the user's chosen position
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
@@ -137,15 +162,27 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
     const volumeSeries = volumeSeriesRef.current;
     if (!chart || !candleSeries || !vwapLine || !volumeSeries || candles.length === 0) return;
 
+    const newStart = candles[0].time;
+    const newEnd = candles[candles.length - 1].time;
+    const prevStart = lastRangeStartRef.current;
+    const prevEnd = lastRangeEndRef.current;
+    const isDisjointDataset =
+      prevStart !== null && prevEnd !== null && (newEnd < prevStart || newStart > prevEnd);
+
     const keyChanged = resetViewKey !== undefined && lastResetKeyRef.current !== resetViewKey;
-    const sameSeriesStart = firstTimeRef.current === candles[0].time;
+    const sameSeriesStart = firstTimeRef.current === newStart;
     const canIncrementalUpdate =
-      hasInitializedRef.current && !keyChanged && sameSeriesStart && candles.length >= lastCountRef.current;
+      hasInitializedRef.current &&
+      !keyChanged &&
+      !isDisjointDataset &&
+      sameSeriesStart &&
+      candles.length >= lastCountRef.current;
 
     const vwapData = buildVwapSeries(candles);
+    const savedTimeRange = userSavedTimeRangeRef.current ?? chart.timeScale().getVisibleRange();
 
     if (canIncrementalUpdate) {
-      // Update only the latest bar(s) in-place — viewport zoom & scroll stay 100% locked
+      isApplyingDataRef.current = true;
       const startIdx = Math.max(0, lastCountRef.current - 1);
       for (let i = startIdx; i < candles.length; i++) {
         const c = candles[i];
@@ -163,13 +200,28 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
           color: c.close >= c.open ? 'rgba(16, 185, 129, 0.25)' : 'rgba(244, 63, 94, 0.25)',
         });
       }
+      if (savedTimeRange) {
+        try {
+          chart.timeScale().setVisibleRange({
+            from: savedTimeRange.from as UTCTimestamp,
+            to: savedTimeRange.to as UTCTimestamp,
+          });
+        } catch {
+          // ignore out-of-range
+        }
+      }
       lastCountRef.current = candles.length;
+      lastRangeStartRef.current = newStart;
+      lastRangeEndRef.current = newEnd;
+      window.requestAnimationFrame(() => {
+        isApplyingDataRef.current = false;
+      });
       return;
     }
 
-    const shouldResetZoom = !hasInitializedRef.current || keyChanged;
-    const savedRange = !shouldResetZoom ? chart.timeScale().getVisibleLogicalRange() : null;
+    const shouldResetZoom = !hasInitializedRef.current || keyChanged || isDisjointDataset;
 
+    isApplyingDataRef.current = true;
     candleSeries.setData(
       candles.map((c) => ({
         time: c.time as UTCTimestamp,
@@ -192,12 +244,24 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
       focusLatestCandles(candles.length);
       hasInitializedRef.current = true;
       lastResetKeyRef.current = resetViewKey;
-    } else if (savedRange) {
-      chart.timeScale().setVisibleLogicalRange(savedRange);
+    } else if (savedTimeRange) {
+      const clampedFrom = Math.max(newStart, Number(savedTimeRange.from)) as UTCTimestamp;
+      const clampedTo = Math.max(clampedFrom + 60, Number(savedTimeRange.to)) as UTCTimestamp;
+      try {
+        chart.timeScale().setVisibleRange({ from: clampedFrom, to: clampedTo });
+      } catch {
+        focusLatestCandles(candles.length);
+      }
+      userSavedTimeRangeRef.current = { from: clampedFrom, to: clampedTo };
     }
 
-    firstTimeRef.current = candles[0].time;
+    firstTimeRef.current = newStart;
+    lastRangeStartRef.current = newStart;
+    lastRangeEndRef.current = newEnd;
     lastCountRef.current = candles.length;
+    window.requestAnimationFrame(() => {
+      isApplyingDataRef.current = false;
+    });
   }, [candles, resetViewKey]);
 
   return (
