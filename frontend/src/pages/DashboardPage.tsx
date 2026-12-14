@@ -21,26 +21,26 @@ import { AutotradeResult, backendApi, isBackendConfigured } from '../services/ap
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
 
 const SCENARIO_VWAP: SimCandle[] = [
-  { timestamp: '2026-12-14 09:15', open: 1000, high: 1008, low: 998, close: 1005, volume: 100000 },
-  { timestamp: '2026-12-14 09:30', open: 1005, high: 1012, low: 1003, close: 1010, volume: 100000 },
-  { timestamp: '2026-12-14 09:45', open: 1010, high: 1016, low: 1008, close: 1014, volume: 100000 },
-  { timestamp: '2026-12-14 10:00', open: 1014, high: 1018, low: 1010, close: 1012, volume: 95000 },
-  { timestamp: '2026-12-14 10:15', open: 1012, high: 1015, low: 1007, close: 1011, volume: 90000 },
-  { timestamp: '2026-12-14 10:30', open: 1011, high: 1016, low: 1008, close: 1015, volume: 180000 },
+  { timestamp: '2026-12-14 09:15', open: 24310, high: 24332, low: 24298, close: 24325, volume: 100000 },
+  { timestamp: '2026-12-14 09:30', open: 24325, high: 24348, low: 24318, close: 24342, volume: 110000 },
+  { timestamp: '2026-12-14 09:45', open: 24342, high: 24365, low: 24335, close: 24358, volume: 120000 },
+  { timestamp: '2026-12-14 10:00', open: 24358, high: 24370, low: 24345, close: 24352, volume: 95000 },
+  { timestamp: '2026-12-14 10:15', open: 24352, high: 24362, low: 24341, close: 24355, volume: 90000 },
+  { timestamp: '2026-12-14 10:30', open: 24355, high: 24388, low: 24350, close: 24382, volume: 180000 },
 ];
 
 const SCENARIO_1H_BREAKOUT: SimCandle[] = [
-  { timestamp: '2026-12-14 09:15', open: 1000, high: 1012, low: 996, close: 1008, volume: 100000 },
-  { timestamp: '2026-12-14 09:30', open: 1008, high: 1016, low: 1004, close: 1014, volume: 100000 },
-  { timestamp: '2026-12-14 10:00', open: 1014, high: 1020, low: 1010, close: 1018, volume: 100000 },
-  { timestamp: '2026-12-14 10:30', open: 1018, high: 1025, low: 1016, close: 1024, volume: 110000 },
-  { timestamp: '2026-12-14 12:00', open: 1024, high: 1034, low: 1022, close: 1032, volume: 120000 },
+  { timestamp: '2026-12-14 09:15', open: 80320, high: 80380, low: 80290, close: 80360, volume: 100000 },
+  { timestamp: '2026-12-14 09:30', open: 80360, high: 80410, low: 80340, close: 80395, volume: 100000 },
+  { timestamp: '2026-12-14 10:00', open: 80395, high: 80430, low: 80380, close: 80415, volume: 100000 },
+  { timestamp: '2026-12-14 10:30', open: 80415, high: 80465, low: 80405, close: 80450, volume: 110000 },
+  { timestamp: '2026-12-14 12:00', open: 80450, high: 80510, low: 80440, close: 80495, volume: 120000 },
 ];
 
 const SCENARIO_NO_TRADE: SimCandle[] = [
-  { timestamp: '2026-12-14 09:15', open: 1000, high: 1025, low: 990, close: 1005, volume: 100000 },
-  { timestamp: '2026-12-14 10:00', open: 1005, high: 1020, low: 995, close: 1008, volume: 100000 },
-  { timestamp: '2026-12-14 12:00', open: 1008, high: 1015, low: 1002, close: 1010, volume: 90000 },
+  { timestamp: '2026-12-14 09:15', open: 24310, high: 24395, low: 24290, close: 24330, volume: 100000 },
+  { timestamp: '2026-12-14 10:00', open: 24330, high: 24385, low: 24305, close: 24340, volume: 100000 },
+  { timestamp: '2026-12-14 12:00', open: 24340, high: 24375, low: 24320, close: 24348, volume: 90000 },
 ];
 
 export const DashboardPage: React.FC = () => {
@@ -57,7 +57,7 @@ export const DashboardPage: React.FC = () => {
 
   const [engineResult, setEngineResult] = useState<AutotradeResult | null>(() =>
     runClientAutotradeEngine({
-      symbol: 'RELIANCE-EQ',
+      symbol: 'NIFTY 50',
       savedCapital: savedCapitalInr,
       candles: SCENARIO_VWAP,
       dailyTurnoverCr: 1840,
@@ -127,7 +127,7 @@ export const DashboardPage: React.FC = () => {
       // Re-run current view with updated capital
       setEngineResult(
         runClientAutotradeEngine({
-          symbol: 'RELIANCE-EQ',
+          symbol: chartSymbol,
           savedCapital: val,
           candles: SCENARIO_VWAP,
           dailyTurnoverCr: 1840,
@@ -141,7 +141,7 @@ export const DashboardPage: React.FC = () => {
   const executeScenario = async (scenario: 'VWAP' | 'BREAKOUT' | 'NONE') => {
     const candles =
       scenario === 'VWAP' ? SCENARIO_VWAP : scenario === 'BREAKOUT' ? SCENARIO_1H_BREAKOUT : SCENARIO_NO_TRADE;
-    const symbol = scenario === 'VWAP' ? 'RELIANCE-EQ' : 'INFY-EQ';
+    const symbol = scenario === 'BREAKOUT' ? 'SENSEX' : 'NIFTY 50';
     const majorNewsEvent = scenario === 'NONE';
 
     if (isBackendConfigured() && environment !== 'DEMO') {
@@ -291,28 +291,25 @@ export const DashboardPage: React.FC = () => {
       {/* Main Content: Autotrader JSON Runner + Chart */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <div className="space-y-6 xl:col-span-7">
-          {/* Real NSE Symbol & Timeframe Bar */}
+          {/* NIFTY 50 & SENSEX Only Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0f1523] p-3.5 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={chartSymbol}
-                onChange={(e) => {
-                  const s = e.target.value;
-                  setChartSymbol(s);
-                  loadRealNseChart(s, chartInterval);
-                }}
-                className="rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 font-mono text-slate-100"
-              >
-                <option value="NIFTY 50">NIFTY 50 (NSE)</option>
-                <option value="SENSEX">SENSEX (BSE)</option>
-                <option value="BANKNIFTY">BANKNIFTY (NSE)</option>
-                <option value="RELIANCE-EQ">RELIANCE-EQ</option>
-                <option value="HDFCBANK-EQ">HDFCBANK-EQ</option>
-                <option value="INFY-EQ">INFY-EQ</option>
-                <option value="TCS-EQ">TCS-EQ</option>
-                <option value="ICICIBANK-EQ">ICICIBANK-EQ</option>
-                <option value="SBIN-EQ">SBIN-EQ</option>
-              </select>
+              <div className="flex rounded-lg border border-slate-800 bg-[#090d16] p-1">
+                {(['NIFTY 50', 'SENSEX'] as const).map((sym) => (
+                  <button
+                    key={sym}
+                    onClick={() => {
+                      setChartSymbol(sym);
+                      loadRealNseChart(sym, chartInterval);
+                    }}
+                    className={`rounded-md px-3 py-1 font-bold transition ${
+                      chartSymbol === sym ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {sym === 'NIFTY 50' ? 'NIFTY 50 (NSE)' : 'SENSEX (BSE)'}
+                  </button>
+                ))}
+              </div>
               <select
                 value={chartInterval}
                 onChange={(e) => {
@@ -331,7 +328,7 @@ export const DashboardPage: React.FC = () => {
                 disabled={loadingMarket}
                 className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingMarket ? 'animate-spin' : ''}`} /> Refresh NSE
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMarket ? 'animate-spin' : ''}`} /> Refresh
               </button>
             </div>
             <div className="flex items-center gap-2 font-mono">
@@ -351,6 +348,7 @@ export const DashboardPage: React.FC = () => {
           <PriceChart
             candles={liveCandles}
             height={300}
+            resetViewKey={`${chartSymbol}-${chartInterval}`}
             title={`${chartSymbol} (${chartInterval}) — ${feedLabel}`}
           />
 

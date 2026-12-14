@@ -49,7 +49,24 @@ export function runClientAutotradeEngine(params: {
 }): AutotradeResult {
   const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode } = params;
   const riskPerTrade = Number((savedCapital * 0.01).toFixed(2));
-  const logs: string[] = [`Retrieved latest saved capital: ₹${savedCapital.toLocaleString('en-IN')}.`];
+  const normSym = symbol.toUpperCase().trim();
+  if (normSym !== 'NIFTY 50' && normSym !== 'NIFTY' && normSym !== 'SENSEX') {
+    return {
+      capital: savedCapital,
+      strategy_used: 'None',
+      risk_per_trade: riskPerTrade,
+      stop_loss: 0,
+      target: 0,
+      quantity: 0,
+      direction: 'NONE',
+      entry_price: 0,
+      trade_valid: false,
+      logs: [`Market '${symbol}' disabled. Only NIFTY 50 and SENSEX markets are enabled.`],
+      failover_triggered: false,
+      message: `Market '${symbol}' disabled. Only NIFTY 50 and SENSEX markets are enabled.`,
+    };
+  }
+  const logs: string[] = [`Market: ${symbol} | Retrieved latest saved capital: ₹${savedCapital.toLocaleString('en-IN')}.`];
   logs.push(`[Strategy 1: VWAP Pullback] Risk per trade (1%) = ₹${riskPerTrade.toLocaleString('en-IN')}.`);
 
   const latest = candles[candles.length - 1];
@@ -80,7 +97,7 @@ export function runClientAutotradeEngine(params: {
   const avgVol = prevVols.reduce((a, c) => a + c.volume, 0) / Math.max(1, prevVols.length);
 
   if (!s1FailReason) {
-    if (latest.volume <= avgVol) {
+    if (avgVol > 0 && latest.volume <= avgVol) {
       s1FailReason = `Volume ${latest.volume} <= 20-period avg ${Math.round(avgVol)}.`;
     } else {
       const prevC = candles[Math.max(0, candles.length - 2)];
@@ -94,7 +111,7 @@ export function runClientAutotradeEngine(params: {
         if (slDist <= 0 || slDist > riskPerTrade) {
           s1FailReason = `SL distance ₹${slDist} invalid or > risk_per_trade ₹${riskPerTrade}.`;
         } else {
-          const qty = Math.min(Math.floor(riskPerTrade / slDist), Math.floor(savedCapital / latest.close));
+          const qty = Math.min(Math.floor(riskPerTrade / slDist), Math.max(1, Math.floor(savedCapital / (latest.close * 0.1))));
           if (qty <= 0) {
             s1FailReason = 'Calculated quantity is 0 for current saved capital.';
           } else {
@@ -182,7 +199,7 @@ export function runClientAutotradeEngine(params: {
 
   const sl = Number((s2Dir === 'BUY' ? latest.close - 15 : latest.close + 15).toFixed(2));
   const target = Number((s2Dir === 'BUY' ? latest.close + 30 : Math.max(0.05, latest.close - 30)).toFixed(2));
-  const qty = Math.min(Math.floor(riskPerTrade / 15), Math.floor(savedCapital / latest.close));
+  const qty = Math.min(Math.floor(riskPerTrade / 15), Math.max(1, Math.floor(savedCapital / (latest.close * 0.1))));
 
   if (qty <= 0) {
     logs.push('[1-Hour Breakout] Quantity=0 under saved capital -> No valid trade today.');

@@ -35,8 +35,8 @@ class CandlePayload(BaseModel):
 
 
 class AutotradeRunRequest(BaseModel):
-    symbol: str = "RELIANCE-EQ"
-    symbol_token: str = "2885"
+    symbol: str = "NIFTY 50"
+    symbol_token: str = "99926000"
     exchange: str = "NSE"
     candles: List[CandlePayload]
     daily_turnover_inr: float = Field(default=1_000_000_000.0, ge=0)

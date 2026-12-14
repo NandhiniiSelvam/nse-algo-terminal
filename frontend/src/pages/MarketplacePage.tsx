@@ -11,10 +11,10 @@ export const MarketplacePage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-slate-100">Autotrading Strategies (Primary + Failover)</h1>
+          <h1 className="text-lg font-bold text-slate-100">Autotrading Strategies (NIFTY 50 & SENSEX Only)</h1>
           <p className="text-xs text-slate-400">
-            All legacy strategies removed. Runs Strategy 1 (VWAP Pullback) first and automatically fails over to
-            Strategy 2 (1-Hour Breakout) if no valid trade exists.
+            Configured exclusively for NIFTY 50 (NSE/NFO) & SENSEX (BSE/BFO). Runs Strategy 1 (VWAP Pullback) first
+            and automatically fails over to Strategy 2 (1-Hour Breakout) if no valid trade exists.
           </p>
         </div>
         <Link

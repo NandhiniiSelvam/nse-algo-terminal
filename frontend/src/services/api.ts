@@ -120,6 +120,38 @@ export interface LiveOptionChainResponse {
   }[];
 }
 
+export interface LiveBacktestReport {
+  feedSource: string;
+  candleCount?: number;
+  symbol: string;
+  initialCapitalInr: number;
+  finalCapitalInr: number;
+  netProfitInr: number;
+  totalReturnPct: number;
+  sampleSize: number;
+  winRatePct: number;
+  profitFactor: number;
+  maxDrawdownInr: number;
+  sharpeRatio: number;
+  trades: {
+    date: string;
+    symbol: string;
+    strategy: string;
+    direction: string;
+    entryTime: string;
+    exitTime: string;
+    entryPrice: number;
+    exitPrice: number;
+    quantity: number;
+    netPnlInr: number;
+    exitReason: string;
+    failover: boolean;
+  }[];
+  equityCurve: { time: string; value: number }[];
+  logs: string[];
+  disclaimer: string;
+}
+
 export interface RealNseCandlesResponse {
   symbol: string;
   name: string;
@@ -241,6 +273,15 @@ export const backendApi = {
     }>(`/market/autotrade-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&execution_mode=${executionMode}`, {
       method: 'POST',
     }),
+  runLiveBacktest: (
+    symbol: 'NIFTY 50' | 'SENSEX' = 'NIFTY 50',
+    interval: '5m' | '15m' = '15m',
+    rangeWindow: '5d' | '1mo' = '1mo'
+  ) =>
+    request<LiveBacktestReport>(
+      `/market/backtest-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`,
+      { method: 'POST' }
+    ),
   analyzeMarket: (payload: unknown) =>
     request<unknown>('/engines/market-intel', { method: 'POST', body: JSON.stringify(payload) }),
   getLeaderboard: () => request<unknown[]>('/engines/leaderboard'),

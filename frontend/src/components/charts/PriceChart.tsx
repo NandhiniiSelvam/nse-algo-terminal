@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ColorType, createChart, UTCTimestamp } from 'lightweight-charts';
+import { ColorType, createChart, IChartApi, ISeriesApi, UTCTimestamp } from 'lightweight-charts';
 
 export interface CandlePoint {
   time: number;
@@ -14,11 +14,20 @@ interface PriceChartProps {
   candles: CandlePoint[];
   height?: number;
   title?: string;
+  /** Change this key (e.g. `${symbol}-${interval}`) only when switching market/timeframe to fit content once */
+  resetViewKey?: string;
 }
 
-export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, title }) => {
+export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, title, resetViewKey }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const lastResetKeyRef = useRef<string | undefined>(undefined);
+  const hasFittedOnceRef = useRef<boolean>(false);
 
+  // Create chart instance once
   useEffect(() => {
     if (!containerRef.current) return;
     const chart = createChart(containerRef.current, {
@@ -50,6 +59,54 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
       wickDownColor: '#f43f5e',
     });
 
+    const vwapLine = chart.addLineSeries({
+      color: '#22d3ee',
+      lineWidth: 2,
+      title: 'VWAP',
+    });
+
+    const volumeSeries = chart.addHistogramSeries({
+      color: '#334155',
+      priceFormat: { type: 'volume' },
+      priceScaleId: '',
+    });
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 },
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    vwapSeriesRef.current = vwapLine;
+    volumeSeriesRef.current = volumeSeries;
+
+    const handleResize = () => {
+      if (containerRef.current && chartRef.current) {
+        chartRef.current.applyOptions({ width: containerRef.current.clientWidth });
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      vwapSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+      hasFittedOnceRef.current = false;
+    };
+  }, [height]);
+
+  // Update data in-place while preserving the user's exact zoom & scroll position
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const vwapLine = vwapSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    if (!chart || !candleSeries || !vwapLine || !volumeSeries || candles.length === 0) return;
+
+    const shouldFit = !hasFittedOnceRef.current || (resetViewKey !== undefined && lastResetKeyRef.current !== resetViewKey);
+    const savedLogicalRange = !shouldFit ? chart.timeScale().getVisibleLogicalRange() : null;
+
     candleSeries.setData(
       candles.map((c) => ({
         time: c.time as UTCTimestamp,
@@ -60,12 +117,11 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
       }))
     );
 
-    // Simple session VWAP approximation line for visual overlay
     let cumPv = 0;
     let cumVol = 0;
     const vwapData = candles.map((c) => {
       const typical = (c.high + c.low + c.close) / 3;
-      const vol = c.volume ?? 1000;
+      const vol = Math.max(c.volume ?? 1000, 1);
       cumPv += typical * vol;
       cumVol += vol;
       return {
@@ -73,22 +129,8 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
         value: Number((cumPv / cumVol).toFixed(2)),
       };
     });
-
-    const vwapLine = chart.addLineSeries({
-      color: '#22d3ee',
-      lineWidth: 2,
-      title: 'VWAP',
-    });
     vwapLine.setData(vwapData);
 
-    const volumeSeries = chart.addHistogramSeries({
-      color: '#334155',
-      priceFormat: { type: 'volume' },
-      priceScaleId: '',
-    });
-    volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.82, bottom: 0 },
-    });
     volumeSeries.setData(
       candles.map((c) => ({
         time: c.time as UTCTimestamp,
@@ -97,26 +139,31 @@ export const PriceChart: React.FC<PriceChartProps> = ({ candles, height = 320, t
       }))
     );
 
-    chart.timeScale().fitContent();
-
-    const handleResize = () => {
-      if (containerRef.current) {
-        chart.applyOptions({ width: containerRef.current.clientWidth });
-      }
-    };
-    window.addEventListener('resize', handleResize);
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      chart.remove();
-    };
-  }, [candles, height]);
+    if (shouldFit) {
+      chart.timeScale().fitContent();
+      hasFittedOnceRef.current = true;
+      lastResetKeyRef.current = resetViewKey;
+    } else if (savedLogicalRange) {
+      chart.timeScale().setVisibleLogicalRange(savedLogicalRange);
+    }
+  }, [candles, resetViewKey]);
 
   return (
     <div className="overflow-hidden rounded-lg border border-slate-800 bg-[#0b101b]">
       {title && (
-        <div className="flex items-center justify-between border-b border-slate-800 px-3.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2 text-xs">
           <span className="font-semibold text-slate-200">{title}</span>
-          <span className="font-mono text-[11px] text-cyan-400">TradingView Lightweight Charts · Candles + VWAP</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => chartRef.current?.timeScale().fitContent()}
+              className="rounded border border-slate-700 px-2 py-0.5 font-mono text-[10px] text-slate-300 hover:bg-slate-800"
+              title="Reset zoom to fit all candles"
+            >
+              Reset Zoom
+            </button>
+            <span className="font-mono text-[11px] text-cyan-400">Candles + VWAP</span>
+          </div>
         </div>
       )}
       <div ref={containerRef} className="w-full" />

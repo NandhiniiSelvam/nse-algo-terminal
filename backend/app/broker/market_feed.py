@@ -16,15 +16,8 @@ import httpx
 from app.broker.smartapi_client import smartapi_client
 
 SYMBOL_REGISTRY: Dict[str, Dict[str, str]] = {
-    "NIFTY 50": {"exchange": "NSE", "token": "99926000", "yahoo": "^NSEI", "name": "NIFTY 50 Index (NSE)"},
-    "SENSEX": {"exchange": "BSE", "token": "99919000", "yahoo": "^BSESN", "name": "BSE SENSEX Index (BSE)"},
-    "BANKNIFTY": {"exchange": "NSE", "token": "99926009", "yahoo": "^NSEBANK", "name": "NIFTY Bank Index"},
-    "RELIANCE-EQ": {"exchange": "NSE", "token": "2885", "yahoo": "RELIANCE.NS", "name": "Reliance Industries"},
-    "HDFCBANK-EQ": {"exchange": "NSE", "token": "1333", "yahoo": "HDFCBANK.NS", "name": "HDFC Bank"},
-    "INFY-EQ": {"exchange": "NSE", "token": "1594", "yahoo": "INFY.NS", "name": "Infosys"},
-    "TCS-EQ": {"exchange": "NSE", "token": "11536", "yahoo": "TCS.NS", "name": "TCS"},
-    "ICICIBANK-EQ": {"exchange": "NSE", "token": "4963", "yahoo": "ICICIBANK.NS", "name": "ICICI Bank"},
-    "SBIN-EQ": {"exchange": "NSE", "token": "3045", "yahoo": "SBIN.NS", "name": "State Bank of India"},
+    "NIFTY 50": {"exchange": "NSE", "optionExchange": "NFO", "token": "99926000", "yahoo": "^NSEI", "name": "NIFTY 50 Index (NSE / NFO)"},
+    "SENSEX": {"exchange": "BSE", "optionExchange": "BFO", "token": "99919000", "yahoo": "^BSESN", "name": "BSE SENSEX Index (BSE / BFO)"},
 }
 
 ANGEL_INTERVAL_MAP = {

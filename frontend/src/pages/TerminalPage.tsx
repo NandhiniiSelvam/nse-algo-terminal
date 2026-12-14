@@ -93,7 +93,7 @@ export const TerminalPage: React.FC = () => {
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>('NIFTY');
   const [interval, setIntervalTf] = useState<'1m' | '5m' | '15m' | '1h'>('5m');
-  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
+  const [refreshMs, setRefreshMs] = useState<number>(300000); // Default 5 minutes (300,000 ms)
   const [loading, setLoading] = useState<boolean>(false);
 
   const [candles, setCandles] = useState<CandlePoint[]>(DEMO_NIFTY_CANDLES);
@@ -155,13 +155,13 @@ export const TerminalPage: React.FC = () => {
 
   useEffect(() => {
     fetchMarketAndChain(market, interval);
-    if (!autoRefresh) return;
+    if (refreshMs <= 0) return;
     const timer = window.setInterval(() => {
       fetchMarketAndChain(market, interval);
-    }, 5000);
+    }, refreshMs);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [market, interval, autoRefresh]);
+  }, [market, interval, refreshMs]);
 
   const quantity = lots * selectedOption.lotSize;
   const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
@@ -234,17 +234,21 @@ export const TerminalPage: React.FC = () => {
             ))}
           </div>
 
-          <button
-            onClick={() => setAutoRefresh((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
-              autoRefresh
-                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                : 'border-slate-700 bg-slate-800 text-slate-300'
-            }`}
-          >
-            <Activity className={`h-3.5 w-3.5 ${autoRefresh ? 'animate-pulse' : ''}`} />
-            Auto-Refresh 5s: {autoRefresh ? 'ON' : 'OFF'}
-          </button>
+          <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1 text-xs">
+            <Activity className={`h-3.5 w-3.5 ${refreshMs > 0 ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <span className="text-slate-400">Auto-Refresh:</span>
+            <select
+              value={refreshMs}
+              onChange={(e) => setRefreshMs(Number(e.target.value))}
+              className="bg-transparent font-mono text-slate-200 focus:outline-none"
+            >
+              <option value={300000} className="bg-[#090d16]">5 min</option>
+              <option value={60000} className="bg-[#090d16]">1 min</option>
+              <option value={15000} className="bg-[#090d16]">15 sec</option>
+              <option value={5000} className="bg-[#090d16]">5 sec</option>
+              <option value={0} className="bg-[#090d16]">Off</option>
+            </select>
+          </div>
 
           <button
             onClick={() => fetchMarketAndChain(market, interval)}
@@ -274,6 +278,7 @@ export const TerminalPage: React.FC = () => {
           <PriceChart
             candles={candles}
             height={320}
+            resetViewKey={`${market}-${interval}`}
             title={`${market === 'NIFTY' ? 'NIFTY 50' : 'BSE SENSEX'} (${interval}) — Live Chart & VWAP`}
           />
 

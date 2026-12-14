@@ -41,10 +41,10 @@ async def seed_initial_data(db: AsyncSession) -> None:
             is_core_slot=True,
             rules_configured=True,
             description=(
-                "Strategy 1 (Primary): 9:45–11:30 AM VWAP pullback/retest with volume > 20-period avg, "
+                "Strategy 1 (Primary — NIFTY & SENSEX Only): 9:45–11:30 AM VWAP pullback/retest with volume confirmation, "
                 "1% capital risk/trade, SL just beyond VWAP (distance <= risk), 1:2.5 target, >= ₹50 Cr turnover, no news/gaps."
             ),
-            segment="EQUITY_INTRADAY",
+            segment="NIFTY_OPTIONS",
             status="PAPER",
             execution_mode="PAPER",
             required_capital_inr=50000,
@@ -56,6 +56,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
             suitable_regimes=["TRENDING_BULLISH", "TRENDING_BEARISH"],
             rules_json={
                 "entryConditions": [
+                    "Markets: NIFTY 50 (NSE / NFO) & SENSEX (BSE / BFO) ONLY",
                     "Time window: 09:45 AM to 11:30 AM IST",
                     "BUY: Pullback to VWAP and close > VWAP with Volume > 20-period avg & bullish VWAP trend",
                     "SELL: Retest VWAP from below and close < VWAP with Volume > 20-period avg & bearish VWAP trend",
@@ -66,9 +67,9 @@ async def seed_initial_data(db: AsyncSession) -> None:
                     "Target = SL × 2.5 (dynamic SL/Target modifyOrder supported)",
                     "Auto square-off at 3:15 PM IST; fails over to Strategy 2 on any rejection",
                 ],
-                "instrumentSelection": "High-turnover NSE stocks (>= ₹50 Cr daily turnover)",
-                "expiryPreference": "CUSTOM",
-                "optionSidePolicy": "EQUITY_INTRADAY",
+                "instrumentSelection": "NIFTY 50 (NFO) & SENSEX (BFO) Only",
+                "expiryPreference": "WEEKLY_CURRENT",
+                "optionSidePolicy": "BUY_ONLY",
                 "nakedSellingAllowed": False,
             },
             metrics_json={"sampleSize": 0, "winRatePct": 0, "profitFactor": 0, "maxDrawdownInr": 0, "netPnlInr": 0},
@@ -80,10 +81,10 @@ async def seed_initial_data(db: AsyncSession) -> None:
             is_core_slot=True,
             rules_configured=True,
             description=(
-                "Strategy 2 (Secondary Failover): Uses first 1-hour candle (9:15–10:15 AM) High/Low/Close, "
+                "Strategy 2 (Secondary Failover — NIFTY & SENSEX Only): Uses first 1-hour candle (9:15–10:15 AM) High/Low/Close, "
                 "EMA5 vs EMA12 & RSI(14) > 50 / < 50 filters, fixed 15-pt SL & 30-pt Target (1:2 RR)."
             ),
-            segment="EQUITY_INTRADAY",
+            segment="NIFTY_OPTIONS",
             status="PAPER",
             execution_mode="PAPER",
             required_capital_inr=50000,
@@ -95,6 +96,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
             suitable_regimes=["TRENDING_BULLISH", "TRENDING_BEARISH", "VOLATILITY_EXPANSION"],
             rules_json={
                 "entryConditions": [
+                    "Markets: NIFTY 50 (NSE / NFO) & SENSEX (BSE / BFO) ONLY",
                     "Mark High, Low, Close of first 1-hour candle (09:15–10:15 AM IST)",
                     "BUY: Break above 1h High with EMA5 > EMA12 & RSI(14) > 50",
                     "SELL: Break below 1h Low with EMA5 < EMA12 & RSI(14) < 50",
@@ -103,9 +105,9 @@ async def seed_initial_data(db: AsyncSession) -> None:
                     "Fixed SL = 15 points | Fixed Target = 30 points (1:2 RR)",
                     "Auto square-off at 3:15 PM IST; returns 'No valid trade today' if rejected",
                 ],
-                "instrumentSelection": "NSE Intraday Liquid Equities",
-                "expiryPreference": "CUSTOM",
-                "optionSidePolicy": "EQUITY_INTRADAY",
+                "instrumentSelection": "NIFTY 50 (NFO) & SENSEX (BFO) Only (Post 10:15 AM Failover)",
+                "expiryPreference": "WEEKLY_CURRENT",
+                "optionSidePolicy": "BUY_ONLY",
                 "nakedSellingAllowed": False,
             },
             metrics_json={"sampleSize": 0, "winRatePct": 0, "profitFactor": 0, "maxDrawdownInr": 0, "netPnlInr": 0},

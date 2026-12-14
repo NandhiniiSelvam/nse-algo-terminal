@@ -75,7 +75,7 @@ async def test_market_symbols_and_nifty_sensex_option_chains():
         r = await client.get("/api/v1/market/symbols")
         assert r.status_code == 200
         symbols = {x["symbol"] for x in r.json()}
-        assert "NIFTY 50" in symbols and "SENSEX" in symbols and len(symbols) == len(SYMBOL_REGISTRY)
+        assert symbols == {"NIFTY 50", "SENSEX"} and len(SYMBOL_REGISTRY) == 2
 
         # Verify NIFTY (NFO) & SENSEX (BFO) option chain generation
         n_chain = await client.get("/api/v1/market/option-chain?underlying=NIFTY&spot_override=24380")

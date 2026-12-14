@@ -64,11 +64,11 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
         assert cap1.json()["saved_capital_inr"] == 200000.0
         assert cap1.json()["risk_per_trade_1pct_inr"] == 2000.0
 
-        # 2. Run autotrader -> must use updated 200,000 capital and select Strategy 1 (VWAP Pullback)
+        # 2. Run autotrader on NIFTY 50 -> must use updated 200,000 capital and select Strategy 1 (VWAP Pullback)
         res = await client.post(
             "/api/v1/autotrade/run",
             json={
-                "symbol": "RELIANCE-EQ",
+                "symbol": "NIFTY 50",
                 "candles": _vwap_pullback_candles(),
                 "daily_turnover_inr": 800_000_000.0,
                 "major_news_event": False,
@@ -85,6 +85,15 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
         assert data["failover_triggered"] is False
         assert data["angel_one_api"]["slManagement"] == "DYNAMIC_VWAP_MODIFY"
 
+        # 3. Verify non-NIFTY/SENSEX symbol is rejected
+        rej = await client.post(
+            "/api/v1/autotrade/run",
+            json={"symbol": "RELIANCE-EQ", "candles": _vwap_pullback_candles(), "execution_mode": "PAPER"},
+        )
+        assert rej.status_code == 200
+        assert rej.json()["trade_valid"] is False
+        assert "Only NIFTY 50 and SENSEX" in rej.json()["message"]
+
 
 @pytest.mark.asyncio
 async def test_failover_to_1h_breakout_and_no_valid_trade_today():
@@ -99,7 +108,7 @@ async def test_failover_to_1h_breakout_and_no_valid_trade_today():
         ]
         r2 = await client.post(
             "/api/v1/autotrade/run",
-            json={"symbol": "INFY-EQ", "candles": breakout_candles, "execution_mode": "PAPER"},
+            json={"symbol": "SENSEX", "exchange": "BSE", "symbol_token": "99919000", "candles": breakout_candles, "execution_mode": "PAPER"},
         )
         assert r2.status_code == 200
         d2 = r2.json()
@@ -118,7 +127,7 @@ async def test_failover_to_1h_breakout_and_no_valid_trade_today():
         ]
         r3 = await client.post(
             "/api/v1/autotrade/run",
-            json={"symbol": "INFY-EQ", "candles": flat_candles, "major_news_event": True, "execution_mode": "PAPER"},
+            json={"symbol": "SENSEX", "exchange": "BSE", "candles": flat_candles, "major_news_event": True, "execution_mode": "PAPER"},
         )
         assert r3.status_code == 200
         d3 = r3.json()
@@ -143,3 +152,20 @@ async def test_failover_to_1h_breakout_and_no_valid_trade_today():
         sq = await client.post("/api/v1/autotrade/square-off", json={"execution_mode": "PAPER", "current_hhmm": "15:15"})
         assert sq.status_code == 200
         assert sq.json()["triggered"] is True
+
+
+def test_backtest_autotrade_strategy_multi_day():
+    from app.strategies.autotrader import IntradayCandle, backtest_autotrade_strategy
+
+    candles = [
+        IntradayCandle("2026-12-11 09:15", 24310, 24328, 24298, 24320, 100000),
+        IntradayCandle("2026-12-11 09:30", 24320, 24334, 24315, 24325, 100000),
+        IntradayCandle("2026-12-11 09:45", 24325, 24348, 24318, 24342, 110000),
+        IntradayCandle("2026-12-11 10:00", 24342, 24350, 24326, 24330, 90000),
+        IntradayCandle("2026-12-11 10:30", 24330, 24360, 24328, 24355, 180000),
+        IntradayCandle("2026-12-11 15:15", 24355, 24395, 24350, 24390, 140000),
+    ]
+    report = backtest_autotrade_strategy(symbol="NIFTY 50", candles=candles, saved_capital=100000.0)
+    assert report["symbol"] == "NIFTY 50"
+    assert report["sampleSize"] >= 1
+    assert len(report["equityCurve"]) >= 2

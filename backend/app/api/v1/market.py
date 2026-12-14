@@ -15,7 +15,7 @@ from app.db.models import BrokerCredential
 from app.db.session import get_db
 from app.engines.market_intel import market_intel_engine
 from app.engines.options_engine import classify_moneyness, compute_option_greeks
-from app.strategies.autotrader import IntradayCandle, run_autotrade_engine
+from app.strategies.autotrader import IntradayCandle, backtest_autotrade_strategy, run_autotrade_engine
 
 router = APIRouter(prefix="/market", tags=["Real NSE/BSE Market Data & Option Chain"])
 
@@ -245,4 +245,44 @@ async def run_autotrade_on_real_nse_data(
         "latestDate": latest_date,
         "estimatedTurnoverInr": round(turnover_est, 2),
         "autotradeResult": result,
+    }
+
+
+@router.post("/backtest-live")
+async def run_live_market_backtest(
+    symbol: Literal["NIFTY 50", "SENSEX"] = Query(default="NIFTY 50"),
+    interval: Literal["5m", "15m"] = Query(default="15m"),
+    range_window: Literal["5d", "1mo"] = Query(default="1mo"),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    api_key = await _optional_angel_api_key(db)
+    try:
+        feed = await fetch_real_nse_candles(
+            symbol=symbol,
+            interval=interval,
+            range_window=range_window,
+            angel_api_key=api_key,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch historical candles for {symbol}: {exc}") from exc
+
+    cfg = await _get_or_create_capital(db, get_settings().DEFAULT_OPERATOR_EMAIL)
+    candles = [
+        IntradayCandle(
+            timestamp=c["timestamp"],
+            open=c["open"],
+            high=c["high"],
+            low=c["low"],
+            close=c["close"],
+            volume=max(c["volume"], 0),
+        )
+        for c in feed["candles"]
+    ]
+    report = backtest_autotrade_strategy(symbol=symbol, candles=candles, saved_capital=cfg.saved_capital_inr)
+    return {
+        "feedSource": feed["source"],
+        "candleCount": len(candles),
+        "rangeWindow": range_window,
+        "interval": interval,
+        **report,
     }

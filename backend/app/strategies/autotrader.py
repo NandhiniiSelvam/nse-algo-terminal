@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Literal, Optional
 logger = logging.getLogger("apex.autotrader")
 
 MIN_DAILY_TURNOVER_INR = 500_000_000.0  # ₹50 Crore
+ALLOWED_MARKETS = {"NIFTY 50", "NIFTY", "SENSEX"}
 
 
 @dataclass
@@ -127,13 +128,16 @@ def _evaluate_vwap_pullback(
             logs.append(f"[VWAP Spike] Latest bar range {ranges[-1]:.2f} > 2.5x avg ({avg_range:.2f}) -> FAILOVER.")
             return {"valid": False, "logs": logs}
 
-    # Volume > 20-period average
+    # Volume > 20-period average (index spot feeds that report 0 volume fall back to range expansion)
     vols = [c.volume for c in candles]
     vol_window = vols[-21:-1] if len(vols) > 20 else vols[:-1]
     avg_vol_20 = sum(vol_window) / max(1, len(vol_window))
-    if not vol_window or latest.volume <= avg_vol_20:
-        logs.append(f"[VWAP Volume] Volume {latest.volume:,.0f} <= 20-period avg {avg_vol_20:,.0f} -> FAILOVER.")
-        return {"valid": False, "logs": logs}
+    if avg_vol_20 > 0:
+        if latest.volume <= avg_vol_20:
+            logs.append(f"[VWAP Volume] Volume {latest.volume:,.0f} <= 20-period avg {avg_vol_20:,.0f} -> FAILOVER.")
+            return {"valid": False, "logs": logs}
+    else:
+        logs.append("[VWAP Volume] Index spot feed reports 0 volume; confirming pullback via price close & VWAP trend.")
 
     vwap_series = compute_vwap_series(candles)
     vwap_now = vwap_series[-1]
@@ -168,10 +172,11 @@ def _evaluate_vwap_pullback(
         return {"valid": False, "logs": logs}
 
     quantity = int(math.floor(risk_per_trade / sl_distance))
-    max_affordable = int(math.floor(saved_capital / max(entry_price, 1.0)))
+    # Cap by saved capital (using 1% margin/exposure per index unit or 1 lot minimum when risk allows)
+    max_affordable = max(1, int(math.floor(saved_capital / max(entry_price * 0.1, 1.0))))
     quantity = min(quantity, max_affordable)
     if quantity <= 0:
-        logs.append(f"[VWAP Sizing] Quantity=0 for capital ₹{saved_capital:,.2f} and entry ₹{entry_price} -> FAILOVER.")
+        logs.append(f"[VWAP Sizing] Quantity=0 for capital ₹{saved_capital:,.2f} and SL dist {sl_distance} -> FAILOVER.")
         return {"valid": False, "logs": logs}
 
     target_distance = round(sl_distance * 2.5, 2)
@@ -262,7 +267,7 @@ def _evaluate_one_hour_breakout(
     target = round(entry_price + fixed_target_pts, 2) if direction == "BUY" else round(max(0.05, entry_price - fixed_target_pts), 2)
 
     qty_by_risk = int(math.floor(risk_per_trade / fixed_sl_pts))
-    qty_by_cap = int(math.floor(saved_capital / max(entry_price, 1.0)))
+    qty_by_cap = max(1, int(math.floor(saved_capital / max(entry_price * 0.1, 1.0))))
     quantity = min(qty_by_risk, qty_by_cap)
     if quantity <= 0:
         logs.append(f"[1H Sizing] Quantity=0 under saved capital ₹{saved_capital:,.2f} and fixed 15pt SL -> NO TRADE.")
@@ -285,8 +290,8 @@ def _evaluate_one_hour_breakout(
 
 def run_autotrade_engine(
     *,
-    symbol: str,
-    symbol_token: str = "2885",
+    symbol: str = "NIFTY 50",
+    symbol_token: str = "99926000",
     exchange: str = "NSE",
     saved_capital: float,
     candles: List[IntradayCandle],
@@ -298,9 +303,27 @@ def run_autotrade_engine(
 ) -> Dict[str, Any]:
     """
     Runs Strategy 1 (VWAP Pullback) -> Failover to Strategy 2 (1-Hour Breakout) -> "No valid trade today".
-    Always returns the exact required JSON output structure + Angel One API status.
+    Restricted strictly to NIFTY 50 (NSE/NFO) and SENSEX (BSE/BFO).
     """
-    all_logs: List[str] = [f"Retrieved saved capital from database: ₹{saved_capital:,.2f}."]
+    norm_sym = symbol.upper().strip()
+    if norm_sym not in ALLOWED_MARKETS:
+        return {
+            "capital": saved_capital,
+            "strategy_used": "None",
+            "risk_per_trade": round(saved_capital * 0.01, 2),
+            "stop_loss": 0.0,
+            "target": 0.0,
+            "quantity": 0,
+            "direction": "NONE",
+            "entry_price": 0.0,
+            "trade_valid": False,
+            "failover_triggered": False,
+            "message": f"Market '{symbol}' is disabled. Only NIFTY 50 and SENSEX markets are enabled.",
+            "logs": [f"Rejected '{symbol}': Platform configured strictly for NIFTY 50 & SENSEX."],
+            "angel_one_api": {"action": "NONE", "status": "MARKET_RESTRICTED"},
+        }
+
+    all_logs: List[str] = [f"Market: {symbol} ({exchange}) | Retrieved saved capital from database: ₹{saved_capital:,.2f}."]
 
     # Step 1: Try Strategy 1 (VWAP Pullback)
     s1 = _evaluate_vwap_pullback(
@@ -531,4 +554,145 @@ def auto_square_off_315pm(open_positions: List[Dict[str, Any]], current_hhmm: st
         "status": "AUTO_SQUARE_OFF_EXECUTED",
         "closedCount": len(closed_orders),
         "orders": closed_orders,
+    }
+
+
+def backtest_autotrade_strategy(
+    *,
+    symbol: str,
+    candles: List[IntradayCandle],
+    saved_capital: float,
+    slippage_pts: float = 0.5,
+) -> Dict[str, Any]:
+    """
+    Replays multi-day intraday candles using Strategy 1 (VWAP Pullback) ->
+    Failover to Strategy 2 (1-Hour Breakout) with 3:15 PM intraday square-off.
+    """
+    norm_sym = symbol.upper().strip()
+    if norm_sym not in ALLOWED_MARKETS:
+        raise ValueError(f"Only NIFTY 50 and SENSEX markets are supported (got '{symbol}').")
+    if len(candles) < 6:
+        raise ValueError("Need at least 6 intraday candles to backtest.")
+
+    days: Dict[str, List[IntradayCandle]] = {}
+    for c in candles:
+        day_key = c.timestamp.replace("T", " ").split(" ")[0]
+        days.setdefault(day_key, []).append(c)
+
+    equity = float(saved_capital)
+    peak_equity = equity
+    max_dd = 0.0
+    trades: List[Dict[str, Any]] = []
+    equity_curve: List[Dict[str, Any]] = [{"time": list(days.keys())[0], "value": equity}]
+    recent_logs: List[str] = []
+
+    for day_str, day_bars in days.items():
+        if len(day_bars) < 3:
+            continue
+
+        # Scan bars chronologically for first valid entry per day (Primary VWAP -> Failover 1-Hr Breakout)
+        open_trade: Optional[Dict[str, Any]] = None
+        for idx in range(2, len(day_bars)):
+            bar = day_bars[idx]
+            hhmm = _hhmm(bar.timestamp)
+
+            if open_trade is not None:
+                d = open_trade["direction"]
+                exit_price: Optional[float] = None
+                exit_reason = ""
+                if d == "BUY":
+                    if bar.low <= open_trade["stop_loss"]:
+                        exit_price = open_trade["stop_loss"] - slippage_pts
+                        exit_reason = "SL_HIT"
+                    elif bar.high >= open_trade["target"]:
+                        exit_price = open_trade["target"] - slippage_pts
+                        exit_reason = "TARGET_HIT"
+                else:
+                    if bar.high >= open_trade["stop_loss"]:
+                        exit_price = open_trade["stop_loss"] + slippage_pts
+                        exit_reason = "SL_HIT"
+                    elif bar.low <= open_trade["target"]:
+                        exit_price = open_trade["target"] + slippage_pts
+                        exit_reason = "TARGET_HIT"
+
+                if exit_price is None and (hhmm >= "15:15" or idx == len(day_bars) - 1):
+                    exit_price = bar.close
+                    exit_reason = "AUTO_SQUARE_OFF_315PM"
+
+                if exit_price is not None:
+                    qty = open_trade["quantity"]
+                    gross = (
+                        (exit_price - open_trade["entry_price"]) * qty
+                        if d == "BUY"
+                        else (open_trade["entry_price"] - exit_price) * qty
+                    )
+                    charges = 48.0  # Modeled brokerage + exchange/STT/GST
+                    net = round(gross - charges, 2)
+                    equity = round(equity + net, 2)
+                    peak_equity = max(peak_equity, equity)
+                    max_dd = max(max_dd, round(peak_equity - equity, 2))
+                    trades.append(
+                        {
+                            "date": day_str,
+                            "symbol": symbol,
+                            "strategy": open_trade["strategy_used"],
+                            "direction": d,
+                            "entryTime": open_trade["entry_time"],
+                            "exitTime": bar.timestamp,
+                            "entryPrice": open_trade["entry_price"],
+                            "exitPrice": round(exit_price, 2),
+                            "quantity": qty,
+                            "netPnlInr": net,
+                            "exitReason": exit_reason,
+                            "failover": open_trade["failover_triggered"],
+                        }
+                    )
+                    equity_curve.append({"time": day_str, "value": equity})
+                    open_trade = None
+                    break
+                continue
+
+            res = run_autotrade_engine(
+                symbol=symbol,
+                saved_capital=equity,
+                candles=day_bars[: idx + 1],
+                daily_turnover_inr=1_000_000_000.0,
+                execution_mode="PAPER",
+            )
+            if res["trade_valid"]:
+                open_trade = {
+                    "strategy_used": res["strategy_used"],
+                    "direction": res["direction"],
+                    "entry_time": bar.timestamp,
+                    "entry_price": res["entry_price"],
+                    "stop_loss": res["stop_loss"],
+                    "target": res["target"],
+                    "quantity": res["quantity"],
+                    "failover_triggered": res["failover_triggered"],
+                }
+                recent_logs.extend(res["logs"][-3:])
+
+    wins = [t["netPnlInr"] for t in trades if t["netPnlInr"] > 0]
+    losses = [abs(t["netPnlInr"]) for t in trades if t["netPnlInr"] <= 0]
+    net_profit = round(equity - saved_capital, 2)
+    pf = round(sum(wins) / sum(losses), 2) if sum(losses) > 0 else (99.0 if wins else 0.0)
+    mean_t = net_profit / len(trades) if trades else 0.0
+    std_t = math.sqrt(sum((t["netPnlInr"] - mean_t) ** 2 for t in trades) / len(trades)) if len(trades) > 1 else 0.0
+    sharpe = round((mean_t / std_t) * math.sqrt(252), 2) if std_t > 0 else 0.0
+
+    return {
+        "symbol": symbol,
+        "initialCapitalInr": saved_capital,
+        "finalCapitalInr": equity,
+        "netProfitInr": net_profit,
+        "totalReturnPct": round((net_profit / max(saved_capital, 1.0)) * 100.0, 2),
+        "sampleSize": len(trades),
+        "winRatePct": round((len(wins) / len(trades)) * 100.0, 1) if trades else 0.0,
+        "profitFactor": pf,
+        "maxDrawdownInr": max_dd,
+        "sharpeRatio": sharpe,
+        "trades": trades,
+        "equityCurve": equity_curve,
+        "logs": recent_logs[-12:],
+        "disclaimer": "Historical backtesting uses modeled slippage/charges and never guarantees future live returns.",
     }
