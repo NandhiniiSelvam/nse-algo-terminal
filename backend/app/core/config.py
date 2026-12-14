@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 720
     CREDENTIALS_FERNET_KEY: str = ""
-    ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,https://nandhiniiselvam.github.io"
 
     # Database & Redis
     # Production: postgresql+asyncpg://algo_user:pass@localhost:5432/nse_algo_db

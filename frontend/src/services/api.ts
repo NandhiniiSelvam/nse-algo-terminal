@@ -1,9 +1,26 @@
 const ENV_API_BASE = import.meta.env.VITE_API_BASE_URL as string | undefined;
-const API_BASE =
-  ENV_API_BASE ||
-  (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1'
-    ? ''
-    : 'http://127.0.0.1:8000/api/v1');
+
+export function getApiBaseUrl(): string {
+  const custom = typeof window !== 'undefined' ? localStorage.getItem('apex_backend_url') : null;
+  if (custom && custom.trim()) return custom.trim().replace(/\/+$/, '');
+  if (ENV_API_BASE) return ENV_API_BASE;
+  if (
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+  ) {
+    return '';
+  }
+  return 'http://127.0.0.1:8000/api/v1';
+}
+
+export function setCustomBackendUrl(url: string) {
+  if (url.trim()) {
+    localStorage.setItem('apex_backend_url', url.trim().replace(/\/+$/, ''));
+  } else {
+    localStorage.removeItem('apex_backend_url');
+  }
+}
 
 const RAW_WS_URL = (import.meta.env.VITE_WS_URL as string | undefined) || 'ws://127.0.0.1:8000/ws';
 
@@ -17,7 +34,7 @@ function resolveWsUrl(): string {
 }
 
 export function isBackendConfigured(): boolean {
-  return Boolean(API_BASE);
+  return Boolean(getApiBaseUrl());
 }
 
 let authToken: string | null = localStorage.getItem('apex_jwt_token');
@@ -36,8 +53,9 @@ export function getApiToken(): string | null {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  if (!API_BASE) {
-    throw new Error('Static Demo Hosting: No backend server configured (VITE_API_BASE_URL unset).');
+  const apiBase = getApiBaseUrl();
+  if (!apiBase) {
+    throw new Error('Static Demo Hosting: Connect a live backend URL in Angel One Setup to load real NSE charts.');
   }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -46,7 +64,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
-  const resp = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const resp = await fetch(`${apiBase}${path}`, { ...options, headers });
   if (!resp.ok) {
     const errBody = await resp.json().catch(() => ({}));
     throw new Error(errBody.detail || `API error ${resp.status}`);
@@ -60,6 +78,30 @@ export interface BackendHealth {
   database: { connected: boolean; dialect: string };
   redis: { mode: string };
   sebiCaps: { maxOrdersPerSecond: number; candleRps: number };
+}
+
+export interface RealNseCandlesResponse {
+  symbol: string;
+  name: string;
+  interval: string;
+  source: 'ANGELONE_SMARTAPI' | 'NSE_PUBLIC_FEED';
+  realtime: boolean;
+  latestPrice: number;
+  changePct: number;
+  candles: {
+    time: number;
+    timestamp: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }[];
+  marketIntel: {
+    primaryRegime: string;
+    allowNewEntries: boolean;
+    gateReason: string;
+  };
 }
 
 export interface AutotradeResult {
@@ -142,6 +184,20 @@ export const backendApi = {
     request<unknown>('/autotrade/square-off', {
       method: 'POST',
       body: JSON.stringify({ execution_mode, current_hhmm: '15:15' }),
+    }),
+  getMarketCandles: (symbol: string, interval: '1m' | '5m' | '15m' | '1h' | '1d' = '15m', rangeWindow = '5d') =>
+    request<RealNseCandlesResponse>(
+      `/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`
+    ),
+  runAutotradeOnRealNse: (symbol: string, interval: '5m' | '15m' = '15m', executionMode: 'PAPER' | 'LIVE' = 'PAPER') =>
+    request<{
+      feedSource: string;
+      realtime: boolean;
+      latestDate: string;
+      estimatedTurnoverInr: number;
+      autotradeResult: AutotradeResult;
+    }>(`/market/autotrade-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&execution_mode=${executionMode}`, {
+      method: 'POST',
     }),
   analyzeMarket: (payload: unknown) =>
     request<unknown>('/engines/market-intel', { method: 'POST', body: JSON.stringify(payload) }),

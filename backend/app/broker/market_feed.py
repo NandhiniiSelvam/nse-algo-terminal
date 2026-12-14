@@ -1,0 +1,152 @@
+"""
+Real NSE Market Data Service:
+1. Primary (Real-Time): Angel One SmartAPI `getCandleData` + `SmartWebSocketV2` when authenticated.
+2. Fallback (Public Market Data): Real NSE OHLCV candles from Yahoo Finance NSE endpoints (.NS / ^NSEI / ^NSEBANK)
+   when Angel One is not yet logged in — always labeled transparently with data source & timestamp.
+Never invents market prices.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from app.broker.smartapi_client import smartapi_client
+
+SYMBOL_REGISTRY: Dict[str, Dict[str, str]] = {
+    "RELIANCE-EQ": {"exchange": "NSE", "token": "2885", "yahoo": "RELIANCE.NS", "name": "Reliance Industries"},
+    "HDFCBANK-EQ": {"exchange": "NSE", "token": "1333", "yahoo": "HDFCBANK.NS", "name": "HDFC Bank"},
+    "INFY-EQ": {"exchange": "NSE", "token": "1594", "yahoo": "INFY.NS", "name": "Infosys"},
+    "TCS-EQ": {"exchange": "NSE", "token": "11536", "yahoo": "TCS.NS", "name": "TCS"},
+    "ICICIBANK-EQ": {"exchange": "NSE", "token": "4963", "yahoo": "ICICIBANK.NS", "name": "ICICI Bank"},
+    "SBIN-EQ": {"exchange": "NSE", "token": "3045", "yahoo": "SBIN.NS", "name": "State Bank of India"},
+    "BHARTIARTL-EQ": {"exchange": "NSE", "token": "10604", "yahoo": "BHARTIARTL.NS", "name": "Bharti Airtel"},
+    "LT-EQ": {"exchange": "NSE", "token": "11483", "yahoo": "LT.NS", "name": "Larsen & Toubro"},
+    "NIFTY 50": {"exchange": "NSE", "token": "99926000", "yahoo": "^NSEI", "name": "NIFTY 50 Index"},
+    "BANKNIFTY": {"exchange": "NSE", "token": "99926009", "yahoo": "^NSEBANK", "name": "NIFTY Bank Index"},
+}
+
+ANGEL_INTERVAL_MAP = {
+    "1m": "ONE_MINUTE",
+    "5m": "FIVE_MINUTE",
+    "15m": "FIFTEEN_MINUTE",
+    "1h": "ONE_HOUR",
+    "1d": "ONE_DAY",
+}
+
+
+def normalize_candles_from_yahoo(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    result_list = (payload.get("chart") or {}).get("result") or []
+    if not result_list:
+        return []
+    res = result_list[0]
+    timestamps = res.get("timestamp") or []
+    quote = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+    opens = quote.get("open") or []
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+    volumes = quote.get("volume") or []
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    candles: List[Dict[str, Any]] = []
+    for i, ts in enumerate(timestamps):
+        o = opens[i] if i < len(opens) else None
+        h = highs[i] if i < len(highs) else None
+        l = lows[i] if i < len(lows) else None
+        c = closes[i] if i < len(closes) else None
+        v = volumes[i] if i < len(volumes) else 0
+        if o is None or h is None or l is None or c is None:
+            continue
+        dt_ist = datetime.fromtimestamp(int(ts), tz=ist)
+        candles.append(
+            {
+                "time": int(ts),
+                "timestamp": dt_ist.strftime("%Y-%m-%d %H:%M"),
+                "open": round(float(o), 2),
+                "high": round(float(h), 2),
+                "low": round(float(l), 2),
+                "close": round(float(c), 2),
+                "volume": int(v or 0),
+            }
+        )
+    return candles
+
+
+def normalize_candles_from_angelone(rows: List[List[Any]]) -> List[Dict[str, Any]]:
+    candles: List[Dict[str, Any]] = []
+    for row in rows:
+        if len(row) < 6:
+            continue
+        ts_str = str(row[0])
+        dt = datetime.fromisoformat(ts_str)
+        candles.append(
+            {
+                "time": int(dt.timestamp()),
+                "timestamp": dt.strftime("%Y-%m-%d %H:%M"),
+                "open": round(float(row[1]), 2),
+                "high": round(float(row[2]), 2),
+                "low": round(float(row[3]), 2),
+                "close": round(float(row[4]), 2),
+                "volume": int(row[5] or 0),
+            }
+        )
+    return candles
+
+
+async def fetch_real_nse_candles(
+    symbol: str = "RELIANCE-EQ",
+    interval: str = "15m",
+    range_window: str = "5d",
+    angel_api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    meta = SYMBOL_REGISTRY.get(symbol.upper())
+    if meta is None:
+        raise ValueError(f"Unsupported symbol '{symbol}'. Choose from: {', '.join(SYMBOL_REGISTRY.keys())}")
+
+    # 1. Try Angel One SmartAPI real-time historical candle API when authenticated
+    if smartapi_client.session.connected and angel_api_key:
+        ist = timezone(timedelta(hours=5, minutes=30))
+        now_ist = datetime.now(ist)
+        from_ist = now_ist - timedelta(days=5)
+        raw_rows = await smartapi_client.fetch_historical_candles(
+            api_key=angel_api_key,
+            exchange=meta["exchange"],
+            symboltoken=meta["token"],
+            interval=ANGEL_INTERVAL_MAP.get(interval, "FIFTEEN_MINUTE"),
+            fromdate=from_ist.strftime("%Y-%m-%d 09:15"),
+            todate=now_ist.strftime("%Y-%m-%d %H:%M"),
+        )
+        candles = normalize_candles_from_angelone(raw_rows)
+        return {
+            "symbol": symbol,
+            "name": meta["name"],
+            "interval": interval,
+            "source": "ANGELONE_SMARTAPI",
+            "realtime": True,
+            "candles": candles,
+        }
+
+    # 2. Public NSE feed fallback (real NSE OHLCV prices, no fabricated ticks)
+    yahoo_sym = meta["yahoo"]
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
+        resp = await client.get(url, params={"interval": interval, "range": range_window})
+        resp.raise_for_status()
+        payload = resp.json()
+
+    candles = normalize_candles_from_yahoo(payload)
+    if not candles:
+        raise RuntimeError(f"No NSE candles returned for {symbol} ({yahoo_sym}).")
+
+    return {
+        "symbol": symbol,
+        "name": meta["name"],
+        "interval": interval,
+        "source": "NSE_PUBLIC_FEED",
+        "realtime": False,
+        "candles": candles,
+    }

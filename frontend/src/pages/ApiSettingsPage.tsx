@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { KeyRound, Lock, Server, ShieldCheck } from 'lucide-react';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { backendApi } from '../services/api';
+import { backendApi, getApiBaseUrl, setCustomBackendUrl } from '../services/api';
 
 export const ApiSettingsPage: React.FC = () => {
+  const [backendUrl, setBackendUrl] = useState(getApiBaseUrl() || 'http://127.0.0.1:8000/api/v1');
+  const [backendMsg, setBackendMsg] = useState<string | null>(null);
   const [clientCode, setClientCode] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [pin, setPin] = useState('');
@@ -38,10 +40,46 @@ export const ApiSettingsPage: React.FC = () => {
   return (
     <div className="mx-auto max-w-4xl space-y-5">
       <div>
-        <h1 className="text-lg font-bold text-slate-100">Angel One SmartAPI & SEBI Compliance Settings</h1>
+        <h1 className="text-lg font-bold text-slate-100">Angel One SmartAPI & Live NSE Backend Settings</h1>
         <p className="text-xs text-slate-400">
-          API secrets are encrypted server-side (Fernet/AES) and never stored or exposed in frontend code.
+          Connect your live FastAPI backend URL for real NSE charts, and store encrypted Angel One SmartAPI secrets
+          server-side (never exposed in browser code).
         </p>
+      </div>
+
+      {/* Live NSE Backend URL Connector */}
+      <div className="space-y-3 rounded-xl border border-cyan-500/30 bg-[#0f1523] p-5 text-xs">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 font-semibold text-slate-200">
+            <Server className="h-4 w-4 text-cyan-400" />
+            Live NSE Market & Autotrader Backend URL
+          </div>
+          <StatusBadge label="CONNECTS GITHUB PAGES TO REAL NSE" variant="cyan" />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={backendUrl}
+            onChange={(e) => setBackendUrl(e.target.value)}
+            placeholder="http://127.0.0.1:8000/api/v1 or https://your-backend.onrender.com/api/v1"
+            className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-[#090d16] px-3 py-2 font-mono text-slate-100"
+          />
+          <button
+            type="button"
+            onClick={async () => {
+              setCustomBackendUrl(backendUrl);
+              try {
+                const h = await backendApi.getHealth();
+                setBackendMsg(`Connected! Backend status: ${h.status} (${h.phase}). Real NSE charts enabled.`);
+              } catch {
+                setBackendMsg('Saved Backend URL. Start your FastAPI server or check CORS to load live NSE charts.');
+              }
+            }}
+            className="rounded-lg bg-cyan-600 px-4 py-2 font-semibold text-white hover:bg-cyan-500"
+          >
+            Save & Test Connection
+          </button>
+        </div>
+        {backendMsg && <div className="text-cyan-300">{backendMsg}</div>}
       </div>
 
       <form onSubmit={handleSave} className="space-y-4 rounded-xl border border-slate-800 bg-[#0f1523] p-5 text-xs">

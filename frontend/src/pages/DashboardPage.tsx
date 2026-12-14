@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CandlestickChart,
@@ -6,6 +6,7 @@ import {
   Cpu,
   Pencil,
   Play,
+  RefreshCw,
   Save,
   ShieldCheck,
   TrendingUp,
@@ -14,7 +15,7 @@ import {
 import { usePlatform } from '../context/PlatformContext';
 import { RiskMeter } from '../components/common/RiskMeter';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { PriceChart } from '../components/charts/PriceChart';
+import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { DEMO_NIFTY_CANDLES } from '../data/demoData';
 import { AutotradeResult, backendApi, isBackendConfigured } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
@@ -47,6 +48,13 @@ export const DashboardPage: React.FC = () => {
 
   const [editingCapital, setEditingCapital] = useState(false);
   const [capitalInput, setCapitalInput] = useState(String(savedCapitalInr));
+  const [chartSymbol, setChartSymbol] = useState('RELIANCE-EQ');
+  const [chartInterval, setChartInterval] = useState<'5m' | '15m' | '1h'>('15m');
+  const [liveCandles, setLiveCandles] = useState<CandlePoint[]>(DEMO_NIFTY_CANDLES);
+  const [feedLabel, setFeedLabel] = useState<string>('DEMO SAMPLE (Connect Backend for Live NSE)');
+  const [livePriceInfo, setLivePriceInfo] = useState<{ price: number; changePct: number } | null>(null);
+  const [loadingMarket, setLoadingMarket] = useState(false);
+
   const [engineResult, setEngineResult] = useState<AutotradeResult | null>(() =>
     runClientAutotradeEngine({
       symbol: 'RELIANCE-EQ',
@@ -57,6 +65,52 @@ export const DashboardPage: React.FC = () => {
       mode: environment,
     })
   );
+
+  const loadRealNseChart = async (sym = chartSymbol, tf = chartInterval) => {
+    if (!isBackendConfigured()) {
+      setFeedLabel('DEMO SAMPLE (Set Backend URL in Angel One Setup for Real NSE)');
+      return;
+    }
+    setLoadingMarket(true);
+    try {
+      const data = await backendApi.getMarketCandles(sym, tf, '5d');
+      setLiveCandles(data.candles);
+      setLivePriceInfo({ price: data.latestPrice, changePct: data.changePct });
+      setFeedLabel(
+        data.source === 'ANGELONE_SMARTAPI'
+          ? 'ANGEL ONE REAL-TIME NSE FEED'
+          : 'REAL NSE MARKET FEED (Public OHLCV)'
+      );
+    } catch {
+      setFeedLabel('DEMO SAMPLE (Start Backend for Real NSE Data)');
+      setLiveCandles(DEMO_NIFTY_CANDLES);
+      setLivePriceInfo(null);
+    } finally {
+      setLoadingMarket(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRealNseChart();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const runOnRealNseData = async () => {
+    setLoadingMarket(true);
+    try {
+      const res = await backendApi.runAutotradeOnRealNse(
+        chartSymbol,
+        chartInterval === '1h' ? '15m' : chartInterval,
+        environment === 'LIVE' ? 'LIVE' : 'PAPER'
+      );
+      setEngineResult(res.autotradeResult);
+    } catch {
+      // Fallback gracefully if backend offline
+      executeScenario('VWAP');
+    } finally {
+      setLoadingMarket(false);
+    }
+  };
 
   const realized = environment === 'DEMO' ? riskState.realizedPnlInr : 0;
   const unrealized = positions.reduce((acc, p) => acc + p.unrealizedPnlInr, 0);
@@ -237,10 +291,66 @@ export const DashboardPage: React.FC = () => {
       {/* Main Content: Autotrader JSON Runner + Chart */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <div className="space-y-6 xl:col-span-7">
+          {/* Real NSE Symbol & Timeframe Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0f1523] p-3.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={chartSymbol}
+                onChange={(e) => {
+                  const s = e.target.value;
+                  setChartSymbol(s);
+                  loadRealNseChart(s, chartInterval);
+                }}
+                className="rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 font-mono text-slate-100"
+              >
+                <option value="RELIANCE-EQ">RELIANCE-EQ</option>
+                <option value="HDFCBANK-EQ">HDFCBANK-EQ</option>
+                <option value="INFY-EQ">INFY-EQ</option>
+                <option value="TCS-EQ">TCS-EQ</option>
+                <option value="ICICIBANK-EQ">ICICIBANK-EQ</option>
+                <option value="SBIN-EQ">SBIN-EQ</option>
+                <option value="NIFTY 50">NIFTY 50</option>
+                <option value="BANKNIFTY">BANKNIFTY</option>
+              </select>
+              <select
+                value={chartInterval}
+                onChange={(e) => {
+                  const tf = e.target.value as '5m' | '15m' | '1h';
+                  setChartInterval(tf);
+                  loadRealNseChart(chartSymbol, tf);
+                }}
+                className="rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 font-mono text-slate-100"
+              >
+                <option value="5m">5m</option>
+                <option value="15m">15m</option>
+                <option value="1h">1h</option>
+              </select>
+              <button
+                onClick={() => loadRealNseChart(chartSymbol, chartInterval)}
+                disabled={loadingMarket}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMarket ? 'animate-spin' : ''}`} /> Refresh NSE
+              </button>
+            </div>
+            <div className="flex items-center gap-2 font-mono">
+              {livePriceInfo && (
+                <span className={livePriceInfo.changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                  ₹{livePriceInfo.price.toLocaleString('en-IN')} ({livePriceInfo.changePct >= 0 ? '+' : ''}
+                  {livePriceInfo.changePct}%)
+                </span>
+              )}
+              <StatusBadge
+                label={feedLabel}
+                variant={feedLabel.includes('REAL') ? 'emerald' : 'amber'}
+              />
+            </div>
+          </div>
+
           <PriceChart
-            candles={DEMO_NIFTY_CANDLES}
+            candles={liveCandles}
             height={300}
-            title={`RELIANCE-EQ Intraday VWAP Pullback & Failover Monitor — ${environment}`}
+            title={`${chartSymbol} (${chartInterval}) — ${feedLabel}`}
           />
 
           {/* Open Positions */}
@@ -316,10 +426,17 @@ export const DashboardPage: React.FC = () => {
 
             <div className="mt-3 flex flex-wrap gap-2">
               <button
+                onClick={runOnRealNseData}
+                disabled={loadingMarket}
+                className="flex items-center gap-1 rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+              >
+                <Play className="h-3 w-3" /> Run on Real NSE ({chartSymbol})
+              </button>
+              <button
                 onClick={() => executeScenario('VWAP')}
                 className="flex items-center gap-1 rounded-md bg-emerald-600/90 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
               >
-                <Play className="h-3 w-3" /> Run Strategy 1 (VWAP)
+                <Play className="h-3 w-3" /> Test Strategy 1 (VWAP)
               </button>
               <button
                 onClick={() => executeScenario('BREAKOUT')}
