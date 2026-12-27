@@ -51,6 +51,18 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
 
     @property
+    def resolved_database_url(self) -> str:
+        url = self.DATABASE_URL.strip()
+        if url.startswith("postgres://"):
+            url = "postgresql+asyncpg://" + url[len("postgres://") :]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+        # asyncpg uses 'ssl=require' instead of libpq's 'sslmode=require'
+        if "postgresql+asyncpg://" in url and "sslmode=" in url:
+            url = url.replace("sslmode=", "ssl=")
+        return url
+
+    @property
     def resolved_fernet_key(self) -> bytes:
         if self.CREDENTIALS_FERNET_KEY:
             return self.CREDENTIALS_FERNET_KEY.encode("utf-8")

@@ -22,15 +22,24 @@ export function setCustomBackendUrl(url: string) {
   }
 }
 
-const RAW_WS_URL = (import.meta.env.VITE_WS_URL as string | undefined) || 'ws://127.0.0.1:8000/ws';
+const RAW_WS_URL = import.meta.env.VITE_WS_URL as string | undefined;
 
 function resolveWsUrl(): string {
-  if (RAW_WS_URL.startsWith('ws://') || RAW_WS_URL.startsWith('wss://')) {
+  if (RAW_WS_URL && (RAW_WS_URL.startsWith('ws://') || RAW_WS_URL.startsWith('wss://'))) {
     return RAW_WS_URL;
   }
+  const apiBase = getApiBaseUrl();
+  if (apiBase.startsWith('http://') || apiBase.startsWith('https://')) {
+    try {
+      const parsed = new URL(apiBase);
+      const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${parsed.host}/ws`;
+    } catch {
+      // fall through
+    }
+  }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const path = RAW_WS_URL.startsWith('/') ? RAW_WS_URL : `/${RAW_WS_URL}`;
-  return `${proto}//${window.location.host}${path}`;
+  return `${proto}//${window.location.host}/ws`;
 }
 
 export function isBackendConfigured(): boolean {
