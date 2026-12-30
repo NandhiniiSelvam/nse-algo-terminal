@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -123,42 +123,15 @@ function buildDemoChain(underlying: 'NIFTY' | 'SENSEX'): LiveOptionChainResponse
   };
 }
 
-function getLatestVwap(candles: SimCandle[]): number {
-  let cumPv = 0;
-  let cumV = 0;
-  for (const c of candles) {
-    const tp = (c.high + c.low + c.close) / 3;
-    const vol = Math.max(c.volume, 1);
-    cumPv += tp * vol;
-    cumV += vol;
-  }
-  return cumV > 0 ? Number((cumPv / cumV).toFixed(2)) : candles[candles.length - 1]?.close ?? 0;
-}
-
-function extractHhmm(ts: string): string {
-  const clean = ts.replace('T', ' ');
-  return clean.includes(' ') ? clean.split(' ')[1].slice(0, 5) : clean.slice(0, 5);
-}
-
-function getCurrentIstHhmm(): string {
-  return new Date().toLocaleTimeString('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 export const TerminalPage: React.FC = () => {
   const {
-    environment,
+    brokerConnected,
+    refreshBrokerStatus,
     riskState,
     savedCapitalInr,
     requiredCapitalInr,
     meetsStrategyRequirement,
     fetchBrokerBalance,
-    pushNotification,
-    triggerEmergencyShutdown,
   } = usePlatform();
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>('NIFTY');
@@ -175,245 +148,118 @@ export const TerminalPage: React.FC = () => {
   const [chain, setChain] = useState<LiveOptionChainResponse>(() => buildDemoChain('NIFTY'));
   const [showOptionChain, setShowOptionChain] = useState<boolean>(false);
 
-  // Automated Strategy Deployment State (No manual Buy/Sell)
+  // Single Live Angel One Autonomous Scheduler State
   const [autoDeployEnabled, setAutoDeployEnabled] = useState<boolean>(true);
   const [lastScanAt, setLastScanAt] = useState<string>('Pending');
-  const [schedulerSummary, setSchedulerSummary] = useState<string>('24/7 Trading-Day Bot active across modes');
+  const [schedulerSummary, setSchedulerSummary] = useState<string>(
+    '24/7 Angel One Live API Scheduler active (Mon–Fri 9:45 AM – 3:15 PM IST)'
+  );
   const [latestEvaluation, setLatestEvaluation] = useState<AutotradeResult | null>(null);
   const [openAutoPositions, setOpenAutoPositions] = useState<AutoDeployedPosition[]>([]);
   const [closedAutoTrades, setClosedAutoTrades] = useState<AutoClosedTrade[]>([]);
 
-  const openPositionsRef = useRef<AutoDeployedPosition[]>([]);
-  const closedTradesRef = useRef<AutoClosedTrade[]>([]);
-  openPositionsRef.current = openAutoPositions;
-  closedTradesRef.current = closedAutoTrades;
-
   const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
 
-  const evaluateAndManageAutoLifecycle = async (
+  const syncFromLiveBackendScheduler = async (
     targetMarket: 'NIFTY' | 'SENSEX',
     tf: '1m' | '5m' | '15m' | '1h',
-    rawCandles: SimCandle[],
-    latestSpot: number
+    rawCandles: SimCandle[]
   ) => {
     const indexSymbol: 'NIFTY 50' | 'SENSEX' = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
-    const latestCandle = rawCandles[rawCandles.length - 1];
-    const barTimestamp = latestCandle?.timestamp ?? new Date().toISOString();
-    const barHhmm = extractHhmm(barTimestamp);
-    const istNowHhmm = getCurrentIstHhmm();
-    const isSquareOffTime = barHhmm >= '15:15' || (istNowHhmm >= '15:15' && istNowHhmm <= '15:35');
-
-    // 1. Auto-Monitor, Dynamically Trail VWAP SL, & Auto-Close Open Positions
-    const currentOpen = [...openPositionsRef.current];
-    const newlyClosed: AutoClosedTrade[] = [];
-    const survivingOpen: AutoDeployedPosition[] = [];
-    const currentVwap = rawCandles.length > 0 ? getLatestVwap(rawCandles) : latestSpot;
-
-    const realizedSoFar = closedTradesRef.current.reduce((acc, t) => acc + t.realizedPnl, 0);
-    let runningUnrealized = 0;
-
-    for (const pos of currentOpen) {
-      if (pos.market !== targetMarket) {
-        survivingOpen.push(pos);
-        runningUnrealized += pos.unrealizedPnl;
-        continue;
+    if (!isBackendConfigured()) {
+      if (rawCandles.length > 0) {
+        setLatestEvaluation(
+          runClientAutotradeEngine({
+            symbol: indexSymbol,
+            savedCapital: savedCapitalInr,
+            candles: rawCandles,
+            dailyTurnoverCr: 1840,
+            majorNewsEvent: false,
+            mode: 'LIVE',
+            minRequiredCapital: requiredCapitalInr,
+          })
+        );
       }
+      setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
+      return;
+    }
 
-      const markPrice = latestSpot || pos.currentPrice;
-      let updatedSl = pos.stopLoss;
-
-      if (pos.strategyUsed === 'VWAP Pullback' && currentVwap > 0) {
-        if (pos.signalBias === 'LONG') {
-          const candidateSl = Number((currentVwap * 0.9995).toFixed(2));
-          if (candidateSl > updatedSl && candidateSl < markPrice) {
-            updatedSl = candidateSl;
-            if (isBackendConfigured() && environment !== 'DEMO') {
-              backendApi
-                .modifyVwapSlTarget({
-                  broker_order_id: pos.brokerOrderId,
-                  symbol: pos.symbol,
-                  quantity: pos.quantity,
-                  new_sl: updatedSl,
-                  new_target: pos.target,
-                  execution_mode: environment,
-                })
-                .catch(() => {});
-            }
-          }
-        } else {
-          const candidateSl = Number((currentVwap * 1.0005).toFixed(2));
-          if (candidateSl < updatedSl && candidateSl > markPrice) {
-            updatedSl = candidateSl;
-            if (isBackendConfigured() && environment !== 'DEMO') {
-              backendApi
-                .modifyVwapSlTarget({
-                  broker_order_id: pos.brokerOrderId,
-                  symbol: pos.symbol,
-                  quantity: pos.quantity,
-                  new_sl: updatedSl,
-                  new_target: pos.target,
-                  execution_mode: environment,
-                })
-                .catch(() => {});
-            }
-          }
-        }
+    try {
+      const evalRes = await backendApi.runAutotradeOnRealNse(
+        indexSymbol,
+        tf === '1h' ? '15m' : tf === '1m' ? '5m' : tf,
+        'LIVE'
+      );
+      setLatestEvaluation(evalRes.autotradeResult);
+    } catch {
+      if (rawCandles.length > 0) {
+        setLatestEvaluation(
+          runClientAutotradeEngine({
+            symbol: indexSymbol,
+            savedCapital: savedCapitalInr,
+            candles: rawCandles,
+            dailyTurnoverCr: 1840,
+            majorNewsEvent: false,
+            mode: 'LIVE',
+            minRequiredCapital: requiredCapitalInr,
+          })
+        );
       }
+    }
 
-      const pnl = Number(
-        ((pos.signalBias === 'LONG' ? markPrice - pos.entryPrice : pos.entryPrice - markPrice) * pos.quantity).toFixed(
-          2
-        )
+    try {
+      const sched = await backendApi.getSchedulerStatus();
+      setAutoDeployEnabled(sched.autoTradingEnabled);
+      setSchedulerSummary(sched.lastTickSummary);
+      await refreshBrokerStatus();
+
+      setOpenAutoPositions(
+        sched.openPositions.map((p) => ({
+          id: p.id,
+          market: p.underlying === 'SENSEX' || p.symbol.startsWith('SENSEX') ? 'SENSEX' : 'NIFTY',
+          symbol: p.symbol as 'NIFTY 50' | 'SENSEX',
+          strategyUsed: p.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
+          signalBias: p.side === 'SELL' || p.side === 'SHORT' ? 'SHORT' : 'LONG',
+          entryPrice: p.entryPremium,
+          currentPrice: p.currentPremium,
+          stopLoss: p.stopLossPrice,
+          target: p.targetPrice,
+          quantity: p.quantity,
+          unrealizedPnl: p.unrealizedPnlInr,
+          slMode: p.trailingSlActive ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
+          barTimestamp: p.openedAt,
+          deployedAt: p.openedAt,
+          brokerOrderId: p.id,
+        }))
       );
 
-      let exitReason: AutoClosedTrade['exitReason'] | null = null;
-      let exitPrice = markPrice;
-
-      if (pos.signalBias === 'LONG' && markPrice >= pos.target) {
-        exitReason = 'Target Hit';
-        exitPrice = pos.target;
-      } else if (pos.signalBias === 'SHORT' && markPrice <= pos.target) {
-        exitReason = 'Target Hit';
-        exitPrice = pos.target;
-      } else if (pos.signalBias === 'LONG' && markPrice <= updatedSl) {
-        exitReason = 'Stop-Loss Hit';
-        exitPrice = updatedSl;
-      } else if (pos.signalBias === 'SHORT' && markPrice >= updatedSl) {
-        exitReason = 'Stop-Loss Hit';
-        exitPrice = updatedSl;
-      } else if (isSquareOffTime) {
-        exitReason = '3:15 PM Auto Square-Off';
-        exitPrice = markPrice;
-        if (isBackendConfigured() && environment !== 'DEMO') {
-          backendApi.squareOff315pm(environment).catch(() => {});
-        }
-      } else if (realizedSoFar + runningUnrealized + pnl <= -riskState.dailyMaxLossInr) {
-        exitReason = '₹800 Daily Loss Guard';
-        exitPrice = markPrice;
-        triggerEmergencyShutdown('Auto-deployed portfolio reached ₹800 daily loss limit');
-      }
-
-      if (exitReason) {
-        const realizedPnl = Number(
-          (
-            (pos.signalBias === 'LONG' ? exitPrice - pos.entryPrice : pos.entryPrice - exitPrice) *
-            pos.quantity
-          ).toFixed(2)
-        );
-        newlyClosed.push({
-          id: `cls-${Date.now()}-${pos.id}`,
-          market: pos.market,
-          strategyUsed: pos.strategyUsed,
-          signalBias: pos.signalBias,
-          entryPrice: pos.entryPrice,
-          exitPrice,
-          quantity: pos.quantity,
-          realizedPnl,
-          exitReason,
-          barTimestamp: pos.barTimestamp,
-          closedAt: new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST',
-        });
-        pushNotification({
-          severity: realizedPnl >= 0 ? 'SUCCESS' : 'WARNING',
-          category: 'TRADE_EXIT',
-          title: `Auto-Closed ${pos.symbol} (${exitReason})`,
-          message: `${pos.strategyUsed} exited @ ₹${exitPrice} | P&L: ₹${realizedPnl.toFixed(2)}`,
-        });
-      } else {
-        runningUnrealized += pnl;
-        survivingOpen.push({
-          ...pos,
-          currentPrice: markPrice,
-          stopLoss: updatedSl,
-          unrealizedPnl: pnl,
-        });
-      }
+      setClosedAutoTrades(
+        sched.recentTrades.map((t) => ({
+          id: t.id,
+          market: t.symbol.startsWith('SENSEX') ? 'SENSEX' : 'NIFTY',
+          strategyUsed: t.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
+          signalBias: 'LONG',
+          entryPrice: t.entryPrice,
+          exitPrice: t.exitPrice,
+          quantity: t.quantity,
+          realizedPnl: t.netPnlInr,
+          exitReason:
+            t.exitReason === 'TARGET_HIT'
+              ? 'Target Hit'
+              : t.exitReason === 'SL_HIT'
+                ? 'Stop-Loss Hit'
+                : t.exitReason === 'DAILY_MAX_LOSS_GUARD'
+                  ? '₹800 Daily Loss Guard'
+                  : '3:15 PM Auto Square-Off',
+          barTimestamp: t.closedAt,
+          closedAt: t.closedAt,
+        }))
+      );
+    } catch {
+      // Keep current view if scheduler poll hits transient timeout
     }
 
-    if (newlyClosed.length > 0) {
-      setClosedAutoTrades((prev) => [...newlyClosed, ...prev]);
-    }
-    setOpenAutoPositions(survivingOpen);
-
-    // 2. Run Automated Strategy Evaluation & Deploy Entry Automatically
-    let result: AutotradeResult | null = null;
-    if (isBackendConfigured() && environment !== 'DEMO') {
-      try {
-        const res = await backendApi.runAutotradeOnRealNse(
-          indexSymbol,
-          tf === '1h' ? '15m' : tf === '1m' ? '5m' : tf,
-          environment
-        );
-        result = res.autotradeResult;
-      } catch {
-        // Fallback to client-side engine with the fetched live candles
-      }
-    }
-
-    if (!result && rawCandles.length > 0) {
-      result = runClientAutotradeEngine({
-        symbol: indexSymbol,
-        savedCapital: savedCapitalInr,
-        candles: rawCandles,
-        dailyTurnoverCr: 1840,
-        majorNewsEvent: false,
-        mode: environment,
-        minRequiredCapital: requiredCapitalInr,
-      });
-    }
-
-    if (result) {
-      setLatestEvaluation(result);
-    }
     setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
-
-    if (
-      !autoDeployEnabled ||
-      !meetsStrategyRequirement ||
-      !result ||
-      !result.trade_valid ||
-      result.strategy_used === 'None' ||
-      result.direction === 'NONE' ||
-      isSquareOffTime ||
-      riskState.emergencyShutdownActive
-    ) {
-      return;
-    }
-
-    const alreadyOpenOnMarket = survivingOpen.some((p) => p.market === targetMarket);
-    const alreadyHandledBar =
-      survivingOpen.some((p) => p.barTimestamp === barTimestamp && p.market === targetMarket) ||
-      closedTradesRef.current.some((c) => c.barTimestamp === barTimestamp && c.market === targetMarket);
-
-    if (alreadyOpenOnMarket || alreadyHandledBar) {
-      return;
-    }
-
-    const newPosition: AutoDeployedPosition = {
-      id: `auto-${Date.now()}`,
-      market: targetMarket,
-      symbol: indexSymbol,
-      strategyUsed: result.strategy_used,
-      signalBias: result.direction === 'BUY' ? 'LONG' : 'SHORT',
-      entryPrice: result.entry_price,
-      currentPrice: latestSpot || result.entry_price,
-      stopLoss: result.stop_loss,
-      target: result.target,
-      quantity: result.quantity,
-      unrealizedPnl: 0,
-      slMode: result.strategy_used === 'VWAP Pullback' ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
-      barTimestamp,
-      deployedAt: new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST',
-      brokerOrderId: `${environment}-AUTO-${Math.floor(100000 + Math.random() * 900000)}`,
-    };
-
-    setOpenAutoPositions((prev) => [newPosition, ...prev]);
-    pushNotification({
-      severity: 'SUCCESS',
-      category: 'TRADE_ENTRY',
-      title: `Auto-Deployed ${result.strategy_used} (${indexSymbol})`,
-      message: `${newPosition.signalBias} ${result.quantity} qty @ ₹${result.entry_price} | SL ₹${result.stop_loss} · Target ₹${result.target}`,
-    });
   };
 
   const fetchMarketAndChain = async (targetMarket: 'NIFTY' | 'SENSEX', tf: '1m' | '5m' | '15m' | '1h') => {
@@ -432,7 +278,7 @@ export const TerminalPage: React.FC = () => {
         close: c.close,
         volume: c.volume ?? 100000,
       }));
-      await evaluateAndManageAutoLifecycle(targetMarket, tf, simCandles, demo.spot);
+      await syncFromLiveBackendScheduler(targetMarket, tf, simCandles);
       return;
     }
 
@@ -456,63 +302,7 @@ export const TerminalPage: React.FC = () => {
         close: c.close,
         volume: c.volume,
       }));
-      await evaluateAndManageAutoLifecycle(targetMarket, tf, simCandles, candleRes.latestPrice);
-
-      try {
-        const sched = await backendApi.getSchedulerStatus();
-        setSchedulerSummary(sched.lastTickSummary);
-        if (sched.openPositions.length > 0) {
-          setOpenAutoPositions((prev) => {
-            const dbMapped: AutoDeployedPosition[] = sched.openPositions.map((p) => ({
-              id: p.id,
-              market: p.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY',
-              symbol: p.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY 50',
-              strategyUsed: p.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
-              signalBias: p.side === 'SELL' || p.side === 'SHORT' ? 'SHORT' : 'LONG',
-              entryPrice: p.entryPremium,
-              currentPrice: p.currentPremium,
-              stopLoss: p.stopLossPrice,
-              target: p.targetPrice,
-              quantity: p.quantity,
-              unrealizedPnl: p.unrealizedPnlInr,
-              slMode: p.trailingSlActive ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
-              barTimestamp: p.openedAt,
-              deployedAt: p.openedAt,
-              brokerOrderId: p.id,
-            }));
-            const mergedIds = new Set(dbMapped.map((d) => d.id));
-            return [...dbMapped, ...prev.filter((p) => !mergedIds.has(p.id) && p.market !== targetMarket)];
-          });
-        }
-        if (sched.recentTrades.length > 0) {
-          setClosedAutoTrades((prev) => {
-            const dbClosed: AutoClosedTrade[] = sched.recentTrades.map((t) => ({
-              id: t.id,
-              market: t.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY',
-              strategyUsed: t.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
-              signalBias: 'LONG',
-              entryPrice: t.entryPrice,
-              exitPrice: t.exitPrice,
-              quantity: t.quantity,
-              realizedPnl: t.netPnlInr,
-              exitReason:
-                t.exitReason === 'TARGET_HIT'
-                  ? 'Target Hit'
-                  : t.exitReason === 'SL_HIT'
-                    ? 'Stop-Loss Hit'
-                    : t.exitReason === 'DAILY_MAX_LOSS_GUARD'
-                      ? '₹800 Daily Loss Guard'
-                      : '3:15 PM Auto Square-Off',
-              barTimestamp: t.closedAt,
-              closedAt: t.closedAt,
-            }));
-            const ids = new Set(dbClosed.map((c) => c.id));
-            return [...dbClosed, ...prev.filter((c) => !ids.has(c.id))];
-          });
-        }
-      } catch {
-        // ignore scheduler hydration errors if offline
-      }
+      await syncFromLiveBackendScheduler(targetMarket, tf, simCandles);
     } catch {
       const demo = buildDemoChain(targetMarket);
       setChain(demo);
@@ -656,7 +446,7 @@ export const TerminalPage: React.FC = () => {
                     const next = !autoDeployEnabled;
                     setAutoDeployEnabled(next);
                     if (isBackendConfigured()) {
-                      backendApi.setSchedulerMode(environment, next).catch(() => {});
+                      backendApi.setSchedulerMode('LIVE', next).catch(() => {});
                     }
                   }}
                   className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
@@ -691,8 +481,25 @@ export const TerminalPage: React.FC = () => {
               </div>
             )}
 
-            <div className="mt-3 rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-[11px] text-slate-400">
-              <strong className="text-cyan-300">Trading-Day Bot ({environment}):</strong> {schedulerSummary}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-[11px] text-slate-400">
+              <span>
+                <strong className={brokerConnected ? 'text-emerald-300' : 'text-amber-300'}>
+                  Angel One Live API ({brokerConnected ? 'Connected' : 'Not Connected'}):
+                </strong>{' '}
+                {schedulerSummary}
+              </span>
+              {isBackendConfigured() && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await backendApi.triggerSchedulerTick('LIVE').catch(() => {});
+                    await fetchMarketAndChain(market, interval);
+                  }}
+                  className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 font-medium text-cyan-300 hover:bg-cyan-500/20"
+                >
+                  Run Live Scan Now
+                </button>
+              )}
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">

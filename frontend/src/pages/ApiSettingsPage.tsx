@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, Lock, PlugZap, Server, ShieldCheck } from 'lucide-react';
+import { usePlatform } from '../context/PlatformContext';
 import { StatusBadge } from '../components/common/StatusBadge';
 import {
   backendApi,
@@ -11,6 +12,7 @@ import {
 } from '../services/api';
 
 export const ApiSettingsPage: React.FC = () => {
+  const { refreshBrokerStatus } = usePlatform();
   const [backendUrl, setBackendUrl] = useState(getApiBaseUrl() || 'http://127.0.0.1:8000/api/v1');
   const [backendMsg, setBackendMsg] = useState<string | null>(null);
 
@@ -81,9 +83,10 @@ export const ApiSettingsPage: React.FC = () => {
     try {
       const res = (await backendApi.connectBroker()) as { connected?: boolean; clientCodeMasked?: string };
       setBrokerConnected(Boolean(res?.connected));
+      await refreshBrokerStatus();
       setSavedNotice(
         res?.connected
-          ? `Connected to Angel One SmartAPI (${res.clientCodeMasked})! You can now fetch balance and autotrade.`
+          ? `Connected to Angel One SmartAPI (${res.clientCodeMasked})! Automated live trading & Fetch Balance are now active.`
           : 'Angel One SmartAPI connection attempt finished.'
       );
     } catch (err) {

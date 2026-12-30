@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertCircle, Play } from 'lucide-react';
+import { AlertCircle, FlaskConical, Play } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { EquityCurveChart } from '../components/charts/EquityCurveChart';
 import { DEMO_EQUITY_CURVE, NIFTY_SENSEX_MARKETS } from '../data/demoData';
@@ -9,11 +8,11 @@ import { StatusBadge } from '../components/common/StatusBadge';
 import { backendApi, isBackendConfigured, LiveBacktestReport } from '../services/api';
 import { runClientAutotradeEngine } from '../services/autotradeEngine';
 
-function buildOfflineSampleReport(symbol: 'NIFTY 50' | 'SENSEX', savedCapital: number): LiveBacktestReport {
+function buildOfflineSampleReport(symbol: 'NIFTY 50' | 'SENSEX', testCapital: number): LiveBacktestReport {
   const base = symbol === 'NIFTY 50' ? 24310 : 80320;
   const r1 = runClientAutotradeEngine({
     symbol,
-    savedCapital,
+    savedCapital: testCapital,
     candles: [
       { timestamp: '2026-12-11 09:15', open: base, high: base + 22, low: base - 12, close: base + 15, volume: 100000 },
       { timestamp: '2026-12-11 09:45', open: base + 15, high: base + 34, low: base + 10, close: base + 28, volume: 110000 },
@@ -22,11 +21,11 @@ function buildOfflineSampleReport(symbol: 'NIFTY 50' | 'SENSEX', savedCapital: n
     ],
     dailyTurnoverCr: 1500,
     majorNewsEvent: false,
-    mode: 'PAPER',
+    mode: 'LIVE',
   });
   const r2 = runClientAutotradeEngine({
     symbol,
-    savedCapital,
+    savedCapital: testCapital,
     candles: [
       { timestamp: '2026-12-14 09:15', open: base, high: base + 45, low: base - 20, close: base + 20, volume: 100000 },
       { timestamp: '2026-12-14 10:00', open: base + 20, high: base + 55, low: base + 15, close: base + 40, volume: 105000 },
@@ -34,7 +33,7 @@ function buildOfflineSampleReport(symbol: 'NIFTY 50' | 'SENSEX', savedCapital: n
     ],
     dailyTurnoverCr: 1500,
     majorNewsEvent: false,
-    mode: 'PAPER',
+    mode: 'LIVE',
   });
 
   const trades = [r1, r2]
@@ -60,12 +59,12 @@ function buildOfflineSampleReport(symbol: 'NIFTY 50' | 'SENSEX', savedCapital: n
 
   const netSum = Number(trades.reduce((a, t) => a + t.netPnlInr, 0).toFixed(2));
   return {
-    feedSource: 'OFFLINE DEMO SAMPLE (Start Backend in PowerShell for Real Historical Data)',
+    feedSource: 'OFFLINE SAMPLE (Connect Backend in Settings for Real Market Replay)',
     symbol,
-    initialCapitalInr: savedCapital,
-    finalCapitalInr: Number((savedCapital + netSum).toFixed(2)),
+    initialCapitalInr: testCapital,
+    finalCapitalInr: Number((testCapital + netSum).toFixed(2)),
     netProfitInr: netSum,
-    totalReturnPct: Number(((netSum / Math.max(savedCapital, 1)) * 100).toFixed(2)),
+    totalReturnPct: Number(((netSum / Math.max(testCapital, 1)) * 100).toFixed(2)),
     sampleSize: trades.length,
     winRatePct: trades.length ? 100 : 0,
     profitFactor: 99,
@@ -74,7 +73,7 @@ function buildOfflineSampleReport(symbol: 'NIFTY 50' | 'SENSEX', savedCapital: n
     trades,
     equityCurve: DEMO_EQUITY_CURVE,
     logs: [...r1.logs.slice(-2), ...r2.logs.slice(-2)],
-    disclaimer: 'Offline sample simulation only. Start the backend server to replay real NIFTY/SENSEX history.',
+    disclaimer: 'Historical backtesting is 100% isolated from live Angel One orders and never guarantees future live returns.',
   };
 }
 
@@ -83,71 +82,78 @@ export const BacktestingPage: React.FC = () => {
   const [symbol, setSymbol] = useState<'NIFTY 50' | 'SENSEX'>('NIFTY 50');
   const [interval, setIntervalTf] = useState<'5m' | '15m'>('15m');
   const [rangeWindow, setRangeWindow] = useState<'5d' | '1mo'>('1mo');
+  const [strategyMode, setStrategyMode] = useState<'COMBINED' | 'VWAP_ONLY' | 'BREAKOUT_ONLY'>('COMBINED');
+  const [testCapital, setTestCapital] = useState<number>(savedCapitalInr);
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<LiveBacktestReport>(() => buildOfflineSampleReport('NIFTY 50', savedCapitalInr));
 
-  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+  const effectiveCap = testCapital > 0 ? testCapital : savedCapitalInr;
+  const onePctRisk = Number((effectiveCap * 0.01).toFixed(2));
 
   const handleRunBacktest = async () => {
     if (!isBackendConfigured()) {
-      setReport(buildOfflineSampleReport(symbol, savedCapitalInr));
+      setReport(buildOfflineSampleReport(symbol, effectiveCap));
       return;
     }
     setLoading(true);
     try {
-      const res = await backendApi.runLiveBacktest(symbol, interval, rangeWindow, savedCapitalInr);
+      const res = await backendApi.runLiveBacktest(symbol, interval, rangeWindow, effectiveCap, strategyMode);
       setReport(res);
     } catch {
-      setReport(buildOfflineSampleReport(symbol, savedCapitalInr));
+      setReport(buildOfflineSampleReport(symbol, effectiveCap));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5">
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3 text-xs">
-        <span className="rounded-lg bg-cyan-500/15 px-3 py-1.5 font-semibold text-cyan-300">
-          Autotrader Backtest
-        </span>
-        <Link to="/ai-analyst" className="rounded-lg px-3 py-1.5 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200">
-          AI Trading Analyst
-        </Link>
-        <Link to="/analytics" className="rounded-lg px-3 py-1.5 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200">
-          Performance Analytics
-        </Link>
-        <Link to="/history" className="rounded-lg px-3 py-1.5 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200">
-          Trade History
-        </Link>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-bold text-slate-100">NIFTY & SENSEX Historical Backtest</h1>
-          <p className="text-xs text-slate-400">
-            Replays Strategy 1 (VWAP Pullback, 1% of ₹{savedCapitalInr.toLocaleString('en-IN')} = ₹{onePctRisk} risk,
-            1:2.5 target) + Strategy 2 Failover (1-Hour Breakout, 15/30 pts) with 3:15 PM square-off.
-          </p>
+    <div className="mx-auto max-w-6xl space-y-6">
+      {/* Isolated Verification Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/25 bg-[#0f1523] p-5">
+        <div className="flex items-start gap-3">
+          <div className="rounded-xl bg-cyan-500/15 p-2.5 text-cyan-400">
+            <FlaskConical className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-slate-100">Strategy Verification (Backtest Only)</h1>
+            <p className="mt-1 text-xs text-slate-400">
+              Completely separate from live Angel One orders. Test <strong>VWAP Pullback</strong>,{' '}
+              <strong>1-Hour Breakout</strong>, or both together on historical NIFTY 50 &amp; SENSEX candles.
+            </p>
+          </div>
         </div>
         <StatusBadge
-          label={report.feedSource}
+          label={report.feedSource.includes('OFFLINE') ? 'Offline Sample' : `${report.feedSource} · Safe Replay`}
           variant={report.feedSource.includes('OFFLINE') ? 'amber' : 'emerald'}
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-[#0f1523] p-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Controls */}
+      <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-800/80 bg-[#0f1523] p-4 sm:grid-cols-2 lg:grid-cols-6">
         <div>
           <label className="mb-1 block text-xs text-slate-400">Market</label>
           <select
             value={symbol}
             onChange={(e) => setSymbol(e.target.value as 'NIFTY 50' | 'SENSEX')}
-            className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
+            className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
           >
             {NIFTY_SENSEX_MARKETS.map((st) => (
               <option key={st.symbol} value={st.symbol}>
-                {st.symbol} ({st.exchange})
+                {st.symbol}
               </option>
             ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-slate-400">Strategy to Verify</label>
+          <select
+            value={strategyMode}
+            onChange={(e) => setStrategyMode(e.target.value as 'COMBINED' | 'VWAP_ONLY' | 'BREAKOUT_ONLY')}
+            className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 text-xs text-slate-100"
+          >
+            <option value="COMBINED">Both (VWAP → 1H Backup)</option>
+            <option value="VWAP_ONLY">1. VWAP Pullback Only</option>
+            <option value="BREAKOUT_ONLY">2. 1-Hour Breakout Only</option>
           </select>
         </div>
         <div>
@@ -155,7 +161,7 @@ export const BacktestingPage: React.FC = () => {
           <select
             value={interval}
             onChange={(e) => setIntervalTf(e.target.value as '5m' | '15m')}
-            className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
+            className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
           >
             <option value="5m">5 Minutes</option>
             <option value="15m">15 Minutes</option>
@@ -166,23 +172,35 @@ export const BacktestingPage: React.FC = () => {
           <select
             value={rangeWindow}
             onChange={(e) => setRangeWindow(e.target.value as '5d' | '1mo')}
-            className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
+            className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
           >
-            <option value="5d">Last 5 Trading Days</option>
+            <option value="5d">Last 5 Days</option>
             <option value="1mo">Last 1 Month</option>
           </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-slate-400">Test Capital (₹)</label>
+          <input
+            type="number"
+            min={1000}
+            step={1000}
+            value={testCapital}
+            onChange={(e) => setTestCapital(Math.max(1000, Number(e.target.value)))}
+            className="w-full rounded-xl border border-slate-700 bg-[#090d16] px-2.5 py-2 font-mono text-xs text-slate-100"
+          />
         </div>
         <div className="flex items-end">
           <button
             onClick={handleRunBacktest}
             disabled={loading}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-600 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-cyan-600 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
           >
-            <Play className="h-3.5 w-3.5" /> {loading ? 'Running Backtest...' : 'Run Backtest'}
+            <Play className="h-3.5 w-3.5" /> {loading ? 'Testing...' : 'Verify Strategy'}
           </button>
         </div>
       </div>
 
+      {/* Metrics */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <StatCard
           label="Total Return"
@@ -205,17 +223,17 @@ export const BacktestingPage: React.FC = () => {
       <EquityCurveChart
         data={report.equityCurve.length >= 2 ? report.equityCurve : DEMO_EQUITY_CURVE}
         height={260}
-        title={`Backtest Equity Curve — ${report.symbol} (${report.candleCount ? `${report.candleCount} real candles` : 'Demo Sample'})`}
+        title={`Verification Equity Curve — ${report.symbol} (${report.candleCount ? `${report.candleCount} real candles` : 'Sample'})`}
       />
 
       {/* Simulated Trades Table */}
-      <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-4">
+      <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
-          Backtest Trades Executed ({report.trades.length})
+          Verified Historical Trades ({report.trades.length})
         </h2>
         {report.trades.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-400">
-            No valid trades triggered under Strategy 1 (VWAP Pullback) or Strategy 2 (1-Hour Breakout) in this window.
+            No valid trades triggered for the selected strategy &amp; capital (minimum ₹10,000 required).
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -228,7 +246,7 @@ export const BacktestingPage: React.FC = () => {
                   <th className="py-2 pr-3">Entry → Exit</th>
                   <th className="py-2 pr-3">Qty</th>
                   <th className="py-2 pr-3">Reason</th>
-                  <th className="py-2 text-right">Net P&L</th>
+                  <th className="py-2 text-right">Net P&amp;L</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">

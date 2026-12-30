@@ -13,7 +13,7 @@ services:
       - key: PLATFORM_ENV
         value: production
       - key: DEFAULT_EXECUTION_MODE
-        value: PAPER
+        value: LIVE
       - key: ALLOWED_ORIGINS
         value: https://nandhiniiselvam.github.io,http://localhost:5173
       - key: JWT_SECRET_KEY

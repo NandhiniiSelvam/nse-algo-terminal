@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Menu, ShieldAlert } from 'lucide-react';
+import { Bell, CheckCircle2, Menu, Plug, ShieldAlert } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { usePlatform } from '../../context/PlatformContext';
-import { ExecutionEnvironment } from '../../types/trading';
 import { backendApi, isBackendConfigured } from '../../services/api';
 
 interface TopBarProps {
@@ -11,8 +10,7 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({ onOpenMenu }) => {
   const {
-    environment,
-    requestEnvironmentSwitch,
+    brokerConnected,
     marketIntel,
     riskState,
     triggerEmergencyShutdown,
@@ -55,12 +53,6 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMenu }) => {
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const envButtons: { mode: ExecutionEnvironment; label: string; activeClass: string }[] = [
-    { mode: 'DEMO', label: 'Demo', activeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
-    { mode: 'PAPER', label: 'Paper (Safe)', activeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' },
-    { mode: 'LIVE', label: 'Live (Real)', activeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
-  ];
-
   return (
     <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-800/70 bg-[#0f1523] px-4 lg:px-6">
       <div className="flex items-center gap-4 text-xs">
@@ -100,29 +92,25 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenMenu }) => {
         </div>
       </div>
 
-      {/* Mode Switch + Stop All */}
+      {/* Single Unified Angel One Live Status + Stop All */}
       <div className="flex items-center gap-2.5">
-        <div className="flex items-center rounded-lg border border-slate-800 bg-[#090d16] p-1">
-          {envButtons.map((btn) => (
-            <button
-              key={btn.mode}
-              onClick={() => requestEnvironmentSwitch(btn.mode)}
-              className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-                environment === btn.mode
-                  ? btn.activeClass
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {btn.label}
-            </button>
-          ))}
-        </div>
+        <Link
+          to="/settings"
+          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+            brokerConnected
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+              : 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+          }`}
+        >
+          {brokerConnected ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Plug className="h-3.5 w-3.5" />}
+          <span>{brokerConnected ? 'Angel One Live · Connected' : 'Connect Angel One API'}</span>
+        </Link>
 
         <button
           onClick={() => triggerEmergencyShutdown('Manual Emergency Stop pressed by user')}
           disabled={riskState.emergencyShutdownActive}
           className="hidden items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40 sm:flex"
-          title="Immediately pause all automatic trading"
+          title="Immediately stop all automated trading"
         >
           <ShieldAlert className="h-3.5 w-3.5" />
           <span>Stop All</span>

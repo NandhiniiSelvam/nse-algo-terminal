@@ -144,17 +144,25 @@ export const DashboardPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100">Home Overview</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Automated trading for <strong className="text-slate-200">NIFTY 50</strong> &amp;{' '}
-            <strong className="text-slate-200">SENSEX</strong>. Primary strategy checks VWAP Pullback, with 1-Hour
-            Breakout as backup.
+            Single-mode automated <strong className="text-slate-200">Angel One Live Trading</strong> for{' '}
+            <strong className="text-slate-200">NIFTY 50</strong> &amp; <strong className="text-slate-200">SENSEX</strong>{' '}
+            (runs Mon–Fri even when offline).
           </p>
         </div>
-        <Link
-          to="/terminal"
-          className="rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500"
-        >
-          Open Live Trading →
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/backtest"
+            className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+          >
+            Verify in Backtest
+          </Link>
+          <Link
+            to="/terminal"
+            className="rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500"
+          >
+            Open Live Trading →
+          </Link>
+        </div>
       </div>
 
       {/* 3 Simple Top Summary Cards */}

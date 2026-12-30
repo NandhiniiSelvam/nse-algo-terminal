@@ -257,6 +257,7 @@ async def run_live_market_backtest(
     interval: Literal["5m", "15m"] = Query(default="15m"),
     range_window: Literal["5d", "1mo"] = Query(default="1mo"),
     capital: Optional[float] = Query(default=None, gt=0),
+    strategy_mode: Literal["COMBINED", "VWAP_ONLY", "BREAKOUT_ONLY"] = Query(default="COMBINED"),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     api_key = await _optional_angel_api_key(db)
@@ -290,6 +291,7 @@ async def run_live_market_backtest(
         saved_capital=effective_capital,
         s1_min_capital=s1_min,
         s2_min_capital=s2_min,
+        strategy_mode=strategy_mode,
     )
     return {
         "feedSource": feed["source"],

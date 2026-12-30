@@ -57,7 +57,7 @@ async def get_or_create_scheduler_config(db: AsyncSession, email: Optional[str] 
     if cfg is None:
         default_mode = get_settings().DEFAULT_EXECUTION_MODE
         if default_mode not in ("DEMO", "PAPER", "LIVE"):
-            default_mode = "PAPER"
+            default_mode = "LIVE"
         cfg = AutotradeSchedulerConfig(
             user_email=op_email,
             active_mode=default_mode,

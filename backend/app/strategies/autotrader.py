@@ -604,6 +604,7 @@ def backtest_autotrade_strategy(
     slippage_pts: float = 0.5,
     s1_min_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
     s2_min_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
+    strategy_mode: Literal["COMBINED", "VWAP_ONLY", "BREAKOUT_ONLY"] = "COMBINED",
 ) -> Dict[str, Any]:
     """
     Replays multi-day intraday candles using Strategy 1 (VWAP Pullback) ->
@@ -693,15 +694,61 @@ def backtest_autotrade_strategy(
                     break
                 continue
 
-            res = run_autotrade_engine(
-                symbol=symbol,
-                saved_capital=equity,
-                candles=day_bars[: idx + 1],
-                daily_turnover_inr=1_000_000_000.0,
-                execution_mode="PAPER",
-                s1_min_capital=s1_min_capital,
-                s2_min_capital=s2_min_capital,
-            )
+            if strategy_mode == "VWAP_ONLY":
+                s1_only = _evaluate_vwap_pullback(
+                    symbol=symbol,
+                    candles=day_bars[: idx + 1],
+                    saved_capital=equity,
+                    daily_turnover_inr=1_000_000_000.0,
+                    major_news_event=False,
+                    prev_day_close=None,
+                    min_required_capital=s1_min_capital,
+                )
+                if s1_only["valid"]:
+                    res = {
+                        "trade_valid": True,
+                        "strategy_used": "VWAP Pullback",
+                        "direction": s1_only["direction"],
+                        "entry_price": s1_only["entry_price"],
+                        "stop_loss": s1_only["stop_loss"],
+                        "target": s1_only["target"],
+                        "quantity": s1_only["quantity"],
+                        "failover_triggered": False,
+                        "logs": s1_only["logs"],
+                    }
+                else:
+                    res = {"trade_valid": False, "logs": s1_only["logs"]}
+            elif strategy_mode == "BREAKOUT_ONLY":
+                s2_only = _evaluate_one_hour_breakout(
+                    symbol=symbol,
+                    candles=day_bars[: idx + 1],
+                    saved_capital=equity,
+                    min_required_capital=s2_min_capital,
+                )
+                if s2_only["valid"]:
+                    res = {
+                        "trade_valid": True,
+                        "strategy_used": "1-Hour Breakout",
+                        "direction": s2_only["direction"],
+                        "entry_price": s2_only["entry_price"],
+                        "stop_loss": s2_only["stop_loss"],
+                        "target": s2_only["target"],
+                        "quantity": s2_only["quantity"],
+                        "failover_triggered": False,
+                        "logs": s2_only["logs"],
+                    }
+                else:
+                    res = {"trade_valid": False, "logs": s2_only["logs"]}
+            else:
+                res = run_autotrade_engine(
+                    symbol=symbol,
+                    saved_capital=equity,
+                    candles=day_bars[: idx + 1],
+                    daily_turnover_inr=1_000_000_000.0,
+                    execution_mode="PAPER",
+                    s1_min_capital=s1_min_capital,
+                    s2_min_capital=s2_min_capital,
+                )
             if res["trade_valid"]:
                 open_trade = {
                     "strategy_used": res["strategy_used"],

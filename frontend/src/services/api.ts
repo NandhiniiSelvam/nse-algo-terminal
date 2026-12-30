@@ -353,10 +353,11 @@ export const backendApi = {
     symbol: 'NIFTY 50' | 'SENSEX' = 'NIFTY 50',
     interval: '5m' | '15m' = '15m',
     rangeWindow: '5d' | '1mo' = '1mo',
-    capital?: number
+    capital?: number,
+    strategyMode: 'COMBINED' | 'VWAP_ONLY' | 'BREAKOUT_ONLY' = 'COMBINED'
   ) =>
     request<LiveBacktestReport>(
-      `/market/backtest-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}${
+      `/market/backtest-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}&strategy_mode=${strategyMode}${
         capital && capital > 0 ? `&capital=${encodeURIComponent(capital)}` : ''
       }`,
       { method: 'POST' }

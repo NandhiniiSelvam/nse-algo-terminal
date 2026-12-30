@@ -39,6 +39,8 @@ interface PlatformContextValue {
   logout: () => void;
 
   environment: ExecutionEnvironment;
+  brokerConnected: boolean;
+  refreshBrokerStatus: () => Promise<void>;
   requestEnvironmentSwitch: (target: ExecutionEnvironment) => void;
   confirmLiveTradingModal: boolean;
   setConfirmLiveTradingModal: (open: boolean) => void;
@@ -126,7 +128,8 @@ const EMPTY_PAPER_ACCOUNT: AccountSummary = {
 export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [authenticated, setAuthenticated] = useState(true);
   const [userEmail, setUserEmail] = useState('desk@apex-nse.in');
-  const [environment, setEnvironment] = useState<ExecutionEnvironment>('DEMO');
+  const [environment, setEnvironment] = useState<ExecutionEnvironment>('LIVE');
+  const [brokerConnected, setBrokerConnected] = useState(false);
   const [confirmLiveTradingModal, setConfirmLiveTradingModal] = useState(false);
 
   const [savedCapitalInr, setSavedCapitalInr] = useState<number>(() => {
@@ -293,8 +296,23 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const refreshBrokerStatus = async () => {
+    if (!isBackendConfigured()) {
+      setBrokerConnected(false);
+      return;
+    }
+    try {
+      const res = (await backendApi.getBrokerStatus()) as { smartApi?: { connected?: boolean } };
+      setBrokerConnected(Boolean(res?.smartApi?.connected));
+    } catch {
+      setBrokerConnected(false);
+    }
+  };
+
   React.useEffect(() => {
     if (!isBackendConfigured()) return;
+    backendApi.setSchedulerMode('LIVE', true).catch(() => {});
+    refreshBrokerStatus();
     backendApi
       .getSavedCapital()
       .then((res) => {
@@ -489,6 +507,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         login,
         logout,
         environment,
+        brokerConnected,
+        refreshBrokerStatus,
         requestEnvironmentSwitch,
         confirmLiveTradingModal,
         setConfirmLiveTradingModal,

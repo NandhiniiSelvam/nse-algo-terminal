@@ -227,7 +227,7 @@ class AutotradeSchedulerConfig(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
-    active_mode: Mapped[str] = mapped_column(String(16), default="PAPER", nullable=False)
+    active_mode: Mapped[str] = mapped_column(String(16), default="LIVE", nullable=False)
     auto_trading_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_tick_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_tick_summary: Mapped[str] = mapped_column(Text, default="Scheduler initialized", nullable=False)

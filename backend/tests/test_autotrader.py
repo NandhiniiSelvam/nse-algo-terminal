@@ -484,3 +484,24 @@ def test_neon_database_url_normalization(monkeypatch):
     assert "ssl=require" in resolved
     monkeypatch.delenv("DATABASE_URL", raising=False)
     get_settings.cache_clear()
+
+
+def test_backtest_breakout_only_strategy_mode():
+    from app.strategies.autotrader import IntradayCandle, backtest_autotrade_strategy
+
+    candles = [
+        IntradayCandle("2026-12-14 09:15", 1000, 1012, 996, 1008, 100000),
+        IntradayCandle("2026-12-14 09:30", 1008, 1016, 1004, 1014, 100000),
+        IntradayCandle("2026-12-14 10:00", 1014, 1020, 1010, 1018, 100000),
+        IntradayCandle("2026-12-14 10:30", 1018, 1025, 1016, 1024, 110000),
+        IntradayCandle("2026-12-14 12:00", 1024, 1034, 1022, 1032, 120000),
+        IntradayCandle("2026-12-14 15:15", 1032, 1065, 1030, 1062, 130000),
+    ]
+    report = backtest_autotrade_strategy(
+        symbol="SENSEX",
+        candles=candles,
+        saved_capital=100000.0,
+        strategy_mode="BREAKOUT_ONLY",
+    )
+    assert report["sampleSize"] == 1
+    assert report["trades"][0]["strategy"] == "1-Hour Breakout"

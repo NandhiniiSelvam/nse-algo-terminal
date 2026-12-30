@@ -88,18 +88,9 @@ export const MarketplacePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Clean Action Row */}
+            {/* Clean Single-Mode Action Row */}
             <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-4">
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={() => {
-                    setStrategyExecutionMode(s.id, 'PAPER');
-                    toggleStrategyStatus(s.id, 'PAPER');
-                  }}
-                  className="flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20"
-                >
-                  <Play className="h-3.5 w-3.5" /> Paper Mode
-                </button>
                 <button
                   onClick={() => {
                     setStrategyExecutionMode(s.id, 'LIVE');
@@ -107,7 +98,7 @@ export const MarketplacePage: React.FC = () => {
                   }}
                   className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
                 >
-                  <Play className="h-3.5 w-3.5" /> Live Mode
+                  <Play className="h-3.5 w-3.5" /> Enable Auto-Trade
                 </button>
                 <button
                   onClick={() => toggleStrategyStatus(s.id, 'PAUSED')}

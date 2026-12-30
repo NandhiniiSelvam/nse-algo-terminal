@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     )
 
     PLATFORM_ENV: str = "development"
-    DEFAULT_EXECUTION_MODE: str = "PAPER"
+    DEFAULT_EXECUTION_MODE: str = "LIVE"
 
     # Centralized ₹800 Risk Budget defaults
     CENTRAL_DAILY_MAX_LOSS_INR: float = 800.0
