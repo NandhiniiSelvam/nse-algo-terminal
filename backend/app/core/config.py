@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     # SEBI & Angel One SmartAPI caps
     ANGELONE_MAX_OPS: int = 9  # Kept strictly below SEBI 10 OPS threshold
     ANGELONE_CANDLE_RPS: int = 3
+    SMARTAPI_PROXY_URL: str = ""  # Optional static-IP HTTP/SOCKS5 proxy (e.g. http://user:pass@1.2.3.4:8888)
 
     # Default operator seed (development convenience; change password in production)
     DEFAULT_OPERATOR_EMAIL: str = "desk@apex-nse.in"

@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from app.core.config import get_settings
+
 
 def generate_totp(base32_secret: str, interval: int = 30, digits: int = 6) -> str:
     """RFC 6238 TOTP generator in pure Python stdlib (compatible with Angel One SmartAPI)."""
@@ -64,6 +66,11 @@ class SmartApiClient:
         self.session = SmartApiSessionState()
         self._last_candle_calls: List[float] = []
 
+    def _build_async_client(self, timeout: float = 10.0) -> httpx.AsyncClient:
+        """Creates an httpx.AsyncClient routed through SMARTAPI_PROXY_URL when configured."""
+        proxy_url = (get_settings().SMARTAPI_PROXY_URL or "").strip() or None
+        return httpx.AsyncClient(timeout=timeout, proxy=proxy_url)
+
     def _build_headers(self, api_key: str, static_ipv4: str, jwt_token: Optional[str] = None) -> Dict[str, str]:
         headers = {
             "Content-Type": "application/json",
@@ -92,7 +99,7 @@ class SmartApiClient:
         headers = self._build_headers(api_key=api_key, static_ipv4=static_ipv4)
         payload = {"clientcode": client_code, "password": pin, "totp": totp_code}
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.LOGIN_PATH}", json=payload, headers=headers)
             data = resp.json()
 
@@ -145,7 +152,7 @@ class SmartApiClient:
             "fromdate": fromdate,
             "todate": todate,
         }
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with self._build_async_client(timeout=15.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.CANDLE_PATH}", json=body, headers=headers)
             data = resp.json()
         if not data.get("status"):
@@ -156,7 +163,7 @@ class SmartApiClient:
         if not self.session.connected or not self.session.jwt_token:
             raise RuntimeError("SmartAPI session not authenticated.")
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.get(f"{self.BASE_URL}{self.RMS_PATH}", headers=headers)
             data = resp.json()
         if not data.get("status"):
@@ -167,7 +174,7 @@ class SmartApiClient:
         if not self.session.connected or not self.session.jwt_token:
             raise RuntimeError("SmartAPI session not authenticated.")
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.PLACE_ORDER_PATH}", json=payload, headers=headers)
             return resp.json()
 
@@ -175,7 +182,7 @@ class SmartApiClient:
         if not self.session.connected or not self.session.jwt_token:
             raise RuntimeError("SmartAPI session not authenticated.")
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.MODIFY_ORDER_PATH}", json=payload, headers=headers)
             return resp.json()
 
@@ -190,7 +197,7 @@ class SmartApiClient:
             raise RuntimeError("SmartAPI session not authenticated.")
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
         body = {"exchange": exchange, "tradingsymbol": tradingsymbol, "symboltoken": symboltoken}
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.LTP_DATA_PATH}", json=body, headers=headers)
             data = resp.json()
         if not data.get("status"):
@@ -204,7 +211,7 @@ class SmartApiClient:
         if not self.session.connected or not self.session.jwt_token:
             raise RuntimeError("SmartAPI session not authenticated.")
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.get(f"{self.BASE_URL}{self.ORDER_BOOK_PATH}", headers=headers)
             data = resp.json()
         if not data.get("status"):
@@ -215,7 +222,7 @@ class SmartApiClient:
         if not self.session.connected or not self.session.jwt_token:
             raise RuntimeError("SmartAPI session not authenticated.")
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._build_async_client(timeout=10.0) as client:
             resp = await client.get(f"{self.BASE_URL}{self.POSITION_PATH}", headers=headers)
             data = resp.json()
         if not data.get("status"):
@@ -237,11 +244,21 @@ class SmartApiClient:
             "subscribedCount": len(self.session.subscribed_tokens),
         }
 
+    async def check_egress_ip(self) -> Dict[str, Any]:
+        """Checks the actual public IPv4 seen by external hosts through the active SmartAPI route."""
+        proxy_enabled = bool((get_settings().SMARTAPI_PROXY_URL or "").strip())
+        async with self._build_async_client(timeout=8.0) as client:
+            resp = await client.get("https://api.ipify.org?format=json")
+            resp.raise_for_status()
+            ip = (resp.json() or {}).get("ip", "")
+        return {"egressIp": ip, "proxyEnabled": proxy_enabled}
+
     def status_snapshot(self) -> Dict[str, Any]:
         return {
             "connected": self.session.connected,
             "clientCodeMasked": self.session.client_code_masked,
             "staticIpv4": self.session.static_ipv4,
+            "proxyEnabled": bool((get_settings().SMARTAPI_PROXY_URL or "").strip()),
             "lastLoginAt": self.session.last_login_at,
             "wsSlotsUsed": self.session.ws_slots_used,
             "maxWsSlots": self.session.max_ws_slots,

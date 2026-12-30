@@ -204,3 +204,28 @@ async def test_risk_shutdown_naked_sell_block_and_isolated_ledgers():
             headers=headers,
         )
         assert blocked.status_code == 423
+
+
+@pytest.mark.asyncio
+async def test_smartapi_proxy_url_wiring_and_status_snapshot(monkeypatch):
+    from app.broker.smartapi_client import smartapi_client
+
+    monkeypatch.setenv("SMARTAPI_PROXY_URL", "http://apexuser:secretpass@13.232.10.20:8888")
+    get_settings.cache_clear()
+    try:
+        client = smartapi_client._build_async_client(timeout=7.5)
+        try:
+            assert any(getattr(pat, "pattern", "") == "all://" for pat in client._mounts)
+        finally:
+            await client.aclose()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as api:
+            st = await api.get("/api/v1/broker/status")
+            assert st.status_code == 200
+            body_text = st.text
+            assert st.json()["smartApi"]["proxyEnabled"] is True
+            assert "secretpass" not in body_text
+            assert "13.232.10.20" not in body_text
+    finally:
+        monkeypatch.delenv("SMARTAPI_PROXY_URL", raising=False)
+        get_settings.cache_clear()

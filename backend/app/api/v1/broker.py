@@ -35,6 +35,14 @@ async def get_broker_status() -> dict:
     }
 
 
+@router.get("/egress-ip")
+async def verify_smartapi_egress_ip() -> dict:
+    try:
+        return await smartapi_client.check_egress_ip()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to verify egress IP: {exc}") from exc
+
+
 @router.post("/connect")
 async def connect_smartapi(
     user: User = Depends(get_current_user),
