@@ -2,6 +2,7 @@ import base64
 import hashlib
 from functools import lru_cache
 from typing import List
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -53,13 +54,34 @@ class Settings(BaseSettings):
     @property
     def resolved_database_url(self) -> str:
         url = self.DATABASE_URL.strip()
+        if url.startswith("psql "):
+            url = url[5:].strip()
+        url = url.strip("'\"")
+
         if url.startswith("postgres://"):
             url = "postgresql+asyncpg://" + url[len("postgres://") :]
         elif url.startswith("postgresql://"):
             url = "postgresql+asyncpg://" + url[len("postgresql://") :]
-        # asyncpg uses 'ssl=require' instead of libpq's 'sslmode=require'
-        if "postgresql+asyncpg://" in url and "sslmode=" in url:
-            url = url.replace("sslmode=", "ssl=")
+
+        if "postgresql+asyncpg://" in url:
+            parsed = urlparse(url)
+            filtered_params = []
+            has_ssl = False
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+                kl = k.lower()
+                if kl == "channel_binding":
+                    continue
+                if kl == "sslmode":
+                    filtered_params.append(("ssl", "require" if v == "require" else v))
+                    has_ssl = True
+                elif kl == "ssl":
+                    filtered_params.append((k, v))
+                    has_ssl = True
+                else:
+                    filtered_params.append((k, v))
+            if not has_ssl and "neon.tech" in (parsed.hostname or "").lower():
+                filtered_params.append(("ssl", "require"))
+            url = urlunparse(parsed._replace(query=urlencode(filtered_params)))
         return url
 
     @property

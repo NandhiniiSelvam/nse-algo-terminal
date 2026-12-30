@@ -470,3 +470,17 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None
         scrip_master.load_records([], source="UNLOADED")
+
+
+def test_neon_database_url_normalization(monkeypatch):
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "psql 'postgresql://user:pass@ep-cool-pooler.us-west-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require'",
+    )
+    get_settings.cache_clear()
+    resolved = get_settings().resolved_database_url
+    assert resolved.startswith("postgresql+asyncpg://user:pass@ep-cool-pooler.us-west-2.aws.neon.tech/neondb")
+    assert "channel_binding" not in resolved
+    assert "ssl=require" in resolved
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    get_settings.cache_clear()
