@@ -105,7 +105,7 @@ class DailyRiskState(Base):
     consecutive_losses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_consecutive_losses: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     daily_trades_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    daily_trade_limit: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    daily_trade_limit: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
 
     emergency_shutdown_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     shutdown_reason: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)

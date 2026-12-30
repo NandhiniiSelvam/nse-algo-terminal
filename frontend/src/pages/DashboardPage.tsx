@@ -380,7 +380,7 @@ export const DashboardPage: React.FC = () => {
   const realized = closedTrades.reduce((acc, t) => acc + t.pnl, 0);
   const unrealized = openTrades.reduce((acc, t) => acc + t.pnl, 0);
   const netPnl = realized + unrealized;
-  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+  const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
   const dailyBudgetRemaining = Math.max(0, riskState.dailyMaxLossInr + Math.min(0, netPnl));
 
   const isSensexSymbol = (sym: string) => sym.toUpperCase().includes('SENSEX');
@@ -483,7 +483,7 @@ export const DashboardPage: React.FC = () => {
             </div>
           )}
           <p className="mt-2 text-xs text-slate-400">
-            1% risk: <strong className="text-slate-200">₹{onePctRisk.toLocaleString('en-IN')}</strong> ·{' '}
+            2% risk: <strong className="text-slate-200">₹{twoPctRisk.toLocaleString('en-IN')}</strong> · Max 2/day ·{' '}
             <span className={meetsStrategyRequirement ? 'text-emerald-400' : 'text-amber-400'}>
               {meetsStrategyRequirement
                 ? `Meets ₹${requiredCapitalInr.toLocaleString('en-IN')} min`

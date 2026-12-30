@@ -42,15 +42,15 @@ async def seed_initial_data(db: AsyncSession) -> None:
             rules_configured=True,
             description=(
                 "Strategy 1 (Primary — NIFTY & SENSEX Only): 9:45–11:30 AM VWAP pullback/retest with volume confirmation, "
-                "1% capital risk/trade, SL just beyond VWAP (distance <= risk), 1:2.5 target, >= ₹50 Cr turnover, no news/gaps."
+                "2% capital risk/trade (₹200 on ₹10k), SL just beyond VWAP (distance <= risk), 1:2.5 target, >= ₹50 Cr turnover, no news/gaps."
             ),
             segment="NIFTY_OPTIONS",
             status="PAPER",
             execution_mode="PAPER",
             required_capital_inr=10000,
             margin_required_inr=5000,
-            risk_per_trade_inr=100,
-            stop_loss_config="Just beyond VWAP (SL distance <= 1% saved capital)",
+            risk_per_trade_inr=200,
+            stop_loss_config="Just beyond VWAP (SL distance <= 2% saved capital)",
             target_config="SL distance × 2.5 (Dynamic Angel One modifyOrder SL/Target)",
             max_open_positions=1,
             suitable_regimes=["TRENDING_BULLISH", "TRENDING_BEARISH"],
@@ -63,7 +63,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
                     "Filters: Daily turnover >= ₹50 Crore, avoid major news events, skip sudden spikes/gaps",
                 ],
                 "exitConditions": [
-                    "SL placed just beyond VWAP (must not exceed 1% of saved capital)",
+                    "SL placed just beyond VWAP (must not exceed 2% of saved capital)",
                     "Target = SL × 2.5 (dynamic SL/Target modifyOrder supported)",
                     "Auto square-off at 3:15 PM IST; fails over to Strategy 2 on any rejection",
                 ],
@@ -89,7 +89,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
             execution_mode="PAPER",
             required_capital_inr=10000,
             margin_required_inr=5000,
-            risk_per_trade_inr=100,
+            risk_per_trade_inr=200,
             stop_loss_config="Fixed SL = 15 points",
             target_config="Fixed Target = 30 points (1:2 Risk-Reward)",
             max_open_positions=1,

@@ -158,7 +158,7 @@ export const TerminalPage: React.FC = () => {
   const [openAutoPositions, setOpenAutoPositions] = useState<AutoDeployedPosition[]>([]);
   const [closedAutoTrades, setClosedAutoTrades] = useState<AutoClosedTrade[]>([]);
 
-  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+  const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
 
   const syncFromLiveBackendScheduler = async (
     targetMarket: 'NIFTY' | 'SENSEX',
@@ -420,7 +420,7 @@ export const TerminalPage: React.FC = () => {
                 <div>
                   <h2 className="text-sm font-bold text-slate-100">Deployed Strategies</h2>
                   <p className="text-xs text-slate-400">
-                    Capital: ₹{savedCapitalInr.toLocaleString('en-IN')} (1% risk ₹{onePctRisk.toLocaleString('en-IN')}) ·
+                    Capital: ₹{savedCapitalInr.toLocaleString('en-IN')} (2% risk ₹{twoPctRisk.toLocaleString('en-IN')} · max 2/day) ·
                     Required: ₹{requiredCapitalInr.toLocaleString('en-IN')}
                   </p>
                 </div>

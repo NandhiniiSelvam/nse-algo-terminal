@@ -78,11 +78,12 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
         assert blocked.json()["trade_valid"] is False
         assert blocked.json()["capital_requirement_met"] is False
 
-        # Update capital to 200,000 (meets requirement) -> Strategy 1 executes
+        # Update capital to 200,000 (meets requirement) -> Strategy 1 executes (2% risk = ₹4,000)
         cap1 = await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 200000.0}, headers=headers)
         assert cap1.status_code == 200
         assert cap1.json()["saved_capital_inr"] == 200000.0
-        assert cap1.json()["risk_per_trade_1pct_inr"] == 2000.0
+        assert cap1.json()["risk_per_trade_inr"] == 4000.0
+        assert cap1.json()["risk_per_trade_1pct_inr"] == 4000.0
         assert cap1.json()["meets_strategy_requirement"] is True
 
         # 2. Run autotrader on NIFTY 50 -> must use updated 200,000 capital and select Strategy 1 (VWAP Pullback)
@@ -100,7 +101,7 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
         data = res.json()
         assert data["capital"] == 200000.0
         assert data["strategy_used"] == "VWAP Pullback"
-        assert data["risk_per_trade"] == 2000.0
+        assert data["risk_per_trade"] == 4000.0
         assert data["direction"] == "BUY"
         assert data["trade_valid"] is True
         assert data["failover_triggered"] is False
@@ -425,8 +426,15 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
 
         factory = get_session_factory()
 
-        # 1. With ₹10,000 capital (1% = ₹100), NIFTY 75-qty option risk is < ₹2/unit -> safely blocked
+        # 1. With ₹10,000 capital (2% = ₹200), if daily risk budget remaining is < ₹2/unit (or lotsize 150 -> ₹1.33/unit),
+        #    simulate ₹700 prior daily loss so remaining daily risk budget is ₹100 -> safely blocked
+        from app.api.v1.risk import get_or_create_today_risk
+
         async with factory() as db:
+            risk = await get_or_create_today_risk(db, "LIVE")
+            assert risk.daily_trade_limit == 2
+            risk.realized_pnl_inr = -700.0
+            await db.commit()
             res_small = await run_trading_day_tick(
                 db,
                 override_mode="LIVE",
@@ -435,8 +443,39 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
             )
             assert res_small["openedCount"] == 0
             assert res_small["markets"]["NIFTY 50"]["status"] == "RISK_TOO_SMALL_FOR_1_LOT"
+            risk.realized_pnl_inr = 0.0
+            await db.commit()
+
+        # 1b. With ₹10,000 capital and fresh 2% (₹200) risk on SENSEX (20 qty), option SL is ₹10/unit (>= ₹2) and enters cleanly
+        placed_payloads.clear()
+        sensex_bars = vwap_bars
+        async with factory() as db:
+            res_sensex = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": [], "SENSEX": sensex_bars},
+            )
+            assert res_sensex["markets"]["SENSEX"]["status"] == "LIVE_ORDER_REJECTED"  # Reached placeOrder & checked mock getOrderBook!
+
+        # 1c. Verify max daily_trade_limit = 2 blocks a 3rd entry on the same day
+        async with factory() as db:
+            risk = await get_or_create_today_risk(db, "LIVE")
+            risk.daily_trades_count = 2
+            await db.commit()
+            res_capped = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": [], "SENSEX": sensex_bars},
+            )
+            assert res_capped["openedCount"] == 0
+            assert res_capped["markets"]["SENSEX"]["status"] == "DAILY_TRADE_LIMIT_REACHED"
+            risk.daily_trades_count = 0
+            await db.commit()
 
         # 2. Raise capital to ₹60,000, but broker rejects order in getOrderBook -> must abort cleanly
+        placed_payloads.clear()
         await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 60000.0}, headers=headers)
         async with factory() as db:
             res_rej = await run_trading_day_tick(

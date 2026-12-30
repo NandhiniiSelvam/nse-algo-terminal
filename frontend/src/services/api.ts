@@ -254,6 +254,7 @@ export const backendApi = {
     request<{
       user_email: string;
       saved_capital_inr: number;
+      risk_per_trade_inr?: number;
       risk_per_trade_1pct_inr: number;
       required_capital_inr?: number;
       meets_strategy_requirement?: boolean;
@@ -263,6 +264,7 @@ export const backendApi = {
     request<{
       user_email: string;
       saved_capital_inr: number;
+      risk_per_trade_inr?: number;
       risk_per_trade_1pct_inr: number;
       required_capital_inr?: number;
       meets_strategy_requirement?: boolean;
@@ -273,6 +275,7 @@ export const backendApi = {
       connected: boolean;
       fetchedBalanceInr: number;
       saved_capital_inr: number;
+      risk_per_trade_inr?: number;
       risk_per_trade_1pct_inr: number;
       required_capital_inr: number;
       meets_strategy_requirement: boolean;

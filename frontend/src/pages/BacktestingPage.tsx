@@ -88,7 +88,7 @@ export const BacktestingPage: React.FC = () => {
   const [report, setReport] = useState<LiveBacktestReport>(() => buildOfflineSampleReport('NIFTY 50', savedCapitalInr));
 
   const effectiveCap = testCapital > 0 ? testCapital : savedCapitalInr;
-  const onePctRisk = Number((effectiveCap * 0.01).toFixed(2));
+  const twoPctRisk = Number((effectiveCap * 0.02).toFixed(2));
 
   const handleRunBacktest = async () => {
     if (!isBackendConfigured()) {
@@ -217,7 +217,7 @@ export const BacktestingPage: React.FC = () => {
           value={`${report.winRatePct}% / PF ${report.profitFactor}`}
         />
         <StatCard label="Max Drawdown" value={`₹${report.maxDrawdownInr}`} tone="negative" />
-        <StatCard label="1% Trade Risk" value={`₹${onePctRisk}`} tone="accent" />
+        <StatCard label="2% Trade Risk" value={`₹${twoPctRisk}`} tone="accent" />
       </div>
 
       <EquityCurveChart

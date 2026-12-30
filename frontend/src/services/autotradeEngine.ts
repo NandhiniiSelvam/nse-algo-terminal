@@ -49,7 +49,7 @@ export function runClientAutotradeEngine(params: {
   minRequiredCapital?: number;
 }): AutotradeResult {
   const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode, minRequiredCapital = 10000 } = params;
-  const riskPerTrade = Number((savedCapital * 0.01).toFixed(2));
+  const riskPerTrade = Number((savedCapital * 0.02).toFixed(2));
   const normSym = symbol.toUpperCase().trim();
   if (normSym !== 'NIFTY 50' && normSym !== 'NIFTY' && normSym !== 'SENSEX') {
     return {
@@ -70,7 +70,7 @@ export function runClientAutotradeEngine(params: {
     };
   }
   const logs: string[] = [`Market: ${symbol} | Retrieved latest saved capital: ₹${savedCapital.toLocaleString('en-IN')}.`];
-  logs.push(`[Strategy 1: VWAP Pullback] Risk per trade (1%) = ₹${riskPerTrade.toLocaleString('en-IN')}.`);
+  logs.push(`[Strategy 1: VWAP Pullback] Risk per trade (2%) = ₹${riskPerTrade.toLocaleString('en-IN')}.`);
 
   if (savedCapital < minRequiredCapital) {
     const msg = `Capital ₹${savedCapital.toLocaleString('en-IN')} below strategy requirement (₹${minRequiredCapital.toLocaleString('en-IN')}) — no trade taken.`;

@@ -20,6 +20,7 @@ logger = logging.getLogger("apex.autotrader")
 
 MIN_DAILY_TURNOVER_INR = 500_000_000.0  # ₹50 Crore
 DEFAULT_STRATEGY_MIN_CAPITAL_INR = 10_000.0
+DEFAULT_RISK_PCT = 0.02  # 2% risk per trade (₹200 on ₹10,000 -> ₹10/unit SL on 1 SENSEX lot)
 ALLOWED_MARKETS = {"NIFTY 50", "NIFTY", "SENSEX"}
 
 
@@ -91,8 +92,8 @@ def _evaluate_vwap_pullback(
     max_gap_pct: float = 2.0,
 ) -> Dict[str, Any]:
     logs: List[str] = []
-    risk_per_trade = round(saved_capital * 0.01, 2)
-    logs.append(f"[Strategy 1: VWAP Pullback] Using saved capital ₹{saved_capital:,.2f}; 1% risk_per_trade = ₹{risk_per_trade:,.2f}.")
+    risk_per_trade = round(saved_capital * DEFAULT_RISK_PCT, 2)
+    logs.append(f"[Strategy 1: VWAP Pullback] Using saved capital ₹{saved_capital:,.2f}; 2% risk_per_trade = ₹{risk_per_trade:,.2f}.")
 
     if saved_capital < min_required_capital:
         logs.append(
@@ -176,7 +177,7 @@ def _evaluate_vwap_pullback(
         return {"valid": False, "logs": logs}
 
     if sl_distance > risk_per_trade:
-        logs.append(f"[VWAP Risk] SL distance {sl_distance} exceeds 1% risk_per_trade ₹{risk_per_trade} -> FAILOVER.")
+        logs.append(f"[VWAP Risk] SL distance {sl_distance} exceeds 2% risk_per_trade ₹{risk_per_trade} -> FAILOVER.")
         return {"valid": False, "logs": logs}
 
     quantity = int(math.floor(risk_per_trade / sl_distance))
@@ -215,8 +216,8 @@ def _evaluate_one_hour_breakout(
     min_required_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
 ) -> Dict[str, Any]:
     logs: List[str] = []
-    risk_per_trade = round(saved_capital * 0.01, 2)
-    logs.append(f"[Strategy 2: 1-Hour Breakout] Failover active. Saved capital=₹{saved_capital:,.2f}, 1% risk=₹{risk_per_trade:,.2f}.")
+    risk_per_trade = round(saved_capital * DEFAULT_RISK_PCT, 2)
+    logs.append(f"[Strategy 2: 1-Hour Breakout] Failover active. Saved capital=₹{saved_capital:,.2f}, 2% risk=₹{risk_per_trade:,.2f}.")
 
     if saved_capital < min_required_capital:
         logs.append(
@@ -330,7 +331,7 @@ def run_autotrade_engine(
             "required_capital": min(s1_min_capital, s2_min_capital),
             "capital_requirement_met": saved_capital >= min(s1_min_capital, s2_min_capital),
             "strategy_used": "None",
-            "risk_per_trade": round(saved_capital * 0.01, 2),
+            "risk_per_trade": round(saved_capital * DEFAULT_RISK_PCT, 2),
             "stop_loss": 0.0,
             "target": 0.0,
             "quantity": 0,

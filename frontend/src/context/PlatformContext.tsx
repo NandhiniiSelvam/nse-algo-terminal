@@ -241,7 +241,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     localStorage.setItem('apex_saved_capital_inr_v2', String(rounded));
     setRiskState((prev) => ({
       ...prev,
-      initialRiskPerTradeInr: Math.round(rounded * 0.01 * 100) / 100,
+      initialRiskPerTradeInr: Math.round(rounded * 0.02 * 100) / 100,
     }));
     if (isBackendConfigured()) {
       try {
@@ -257,7 +257,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       title: `Saved Capital Updated: ₹${rounded.toLocaleString('en-IN')}`,
       message:
         rounded >= requiredCapitalInr
-          ? `Ready to trade (1% risk = ₹${(rounded * 0.01).toLocaleString('en-IN')}).`
+          ? `Ready to trade (2% risk = ₹${(rounded * 0.02).toLocaleString('en-IN')}, max 2 trades/day).`
           : `₹${rounded.toLocaleString('en-IN')} is below the ₹${requiredCapitalInr.toLocaleString('en-IN')} strategy requirement — bot will skip trades until requirement is met.`,
     });
     appendAudit('USER', 'SAVED_CAPITAL_UPDATED', `Updated saved capital to ₹${rounded.toLocaleString('en-IN')}`);
@@ -278,7 +278,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       localStorage.setItem('apex_saved_capital_inr_v2', String(res.saved_capital_inr));
       setRiskState((prev) => ({
         ...prev,
-        initialRiskPerTradeInr: res.risk_per_trade_1pct_inr,
+        initialRiskPerTradeInr: res.risk_per_trade_inr ?? res.risk_per_trade_1pct_inr,
       }));
       const msg = res.meets_strategy_requirement
         ? `Fetched Angel One balance: ₹${res.fetchedBalanceInr.toLocaleString('en-IN')} (meets ₹${res.required_capital_inr.toLocaleString('en-IN')} requirement).`
