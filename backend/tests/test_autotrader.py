@@ -55,12 +55,15 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         headers = await _auth_headers(client)
 
-        # 1. Read default saved capital (10,000) -> refuses trade below ₹50,000 strategy requirement
+        # 1. Read default saved capital (10,000) -> meets ₹10,000 strategy requirement
         cap0 = await client.get("/api/v1/autotrade/capital")
         assert cap0.status_code == 200
         assert cap0.json()["saved_capital_inr"] == 10000.0
-        assert cap0.json()["meets_strategy_requirement"] is False
+        assert cap0.json()["required_capital_inr"] == 10000.0
+        assert cap0.json()["meets_strategy_requirement"] is True
 
+        # Lower capital to 5,000 (< 10,000 requirement) -> must refuse trade
+        await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 5000.0}, headers=headers)
         blocked = await client.post(
             "/api/v1/autotrade/run",
             json={
@@ -204,7 +207,8 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
     vwap_bars = _vwap_pullback_candles()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # 0. With default 10,000 capital (< 50,000 requirement), scheduler must skip trades
+        # 0. With capital 5,000 (< 10,000 requirement), scheduler must skip trades
+        await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 5000.0})
         factory = get_session_factory()
         async with factory() as db:
             res_low = await run_trading_day_tick(
@@ -215,7 +219,7 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
             )
             assert res_low["openedCount"] == 0
 
-        # 1. Sync scheduler mode & update capital >= 50,000 via API
+        # 1. Sync scheduler mode & update capital >= 10,000 via API
         await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 100000.0})
         upd = await client.put(
             "/api/v1/autotrade/scheduler/mode",

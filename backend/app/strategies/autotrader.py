@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Literal, Optional
 logger = logging.getLogger("apex.autotrader")
 
 MIN_DAILY_TURNOVER_INR = 500_000_000.0  # ₹50 Crore
-DEFAULT_STRATEGY_MIN_CAPITAL_INR = 50_000.0
+DEFAULT_STRATEGY_MIN_CAPITAL_INR = 10_000.0
 ALLOWED_MARKETS = {"NIFTY 50", "NIFTY", "SENSEX"}
 
 

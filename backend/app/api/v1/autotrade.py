@@ -76,7 +76,7 @@ async def _get_or_create_capital(db: AsyncSession, email: str) -> UserCapitalCon
 async def get_strategy_min_capitals(db: AsyncSession) -> tuple[float, float]:
     res = await db.execute(select(Strategy).where(Strategy.id.in_(["strat-vwap-pullback", "strat-1h-breakout"])))
     by_id = {s.id: float(s.required_capital_inr) for s in res.scalars().all()}
-    return by_id.get("strat-vwap-pullback", 50000.0), by_id.get("strat-1h-breakout", 50000.0)
+    return by_id.get("strat-vwap-pullback", 10000.0), by_id.get("strat-1h-breakout", 10000.0)
 
 
 @router.get("/capital")

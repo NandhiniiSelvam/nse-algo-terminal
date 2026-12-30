@@ -48,7 +48,7 @@ export function runClientAutotradeEngine(params: {
   mode: 'DEMO' | 'PAPER' | 'LIVE';
   minRequiredCapital?: number;
 }): AutotradeResult {
-  const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode, minRequiredCapital = 50000 } = params;
+  const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode, minRequiredCapital = 10000 } = params;
   const riskPerTrade = Number((savedCapital * 0.01).toFixed(2));
   const normSym = symbol.toUpperCase().trim();
   if (normSym !== 'NIFTY 50' && normSym !== 'NIFTY' && normSym !== 'SENSEX') {

@@ -150,8 +150,8 @@ async def run_trading_day_tick(
             select(Strategy).where(Strategy.id.in_(["strat-vwap-pullback", "strat-1h-breakout"]))
         )
         strat_reqs = {s.id: float(s.required_capital_inr) for s in strat_res.scalars().all()}
-        s1_min_cap = strat_reqs.get("strat-vwap-pullback", 50000.0)
-        s2_min_cap = strat_reqs.get("strat-1h-breakout", 50000.0)
+        s1_min_cap = strat_reqs.get("strat-vwap-pullback", 10000.0)
+        s2_min_cap = strat_reqs.get("strat-1h-breakout", 10000.0)
 
         risk = await get_or_create_today_risk(db, mode)
         live_api_key: Optional[str] = None

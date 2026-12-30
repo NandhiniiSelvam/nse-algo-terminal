@@ -134,7 +134,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const parsed = raw ? Number(raw) : 10000;
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 10000;
   });
-  const [requiredCapitalInr, setRequiredCapitalInr] = useState<number>(50000);
+  const [requiredCapitalInr, setRequiredCapitalInr] = useState<number>(10000);
   const [customCapitalOverride, setCustomCapitalOverride] = useState<number | null>(null);
   const [strategies, setStrategies] = useState<Strategy[]>(INITIAL_STRATEGIES);
   const [autoSelectorMode, setAutoSelectorMode] = useState<AutoSelectorMode>('CONSERVATIVE');
