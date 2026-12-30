@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Literal, Optional
 logger = logging.getLogger("apex.autotrader")
 
 MIN_DAILY_TURNOVER_INR = 500_000_000.0  # ₹50 Crore
+DEFAULT_STRATEGY_MIN_CAPITAL_INR = 50_000.0
 ALLOWED_MARKETS = {"NIFTY 50", "NIFTY", "SENSEX"}
 
 
@@ -85,12 +86,19 @@ def _evaluate_vwap_pullback(
     daily_turnover_inr: float,
     major_news_event: bool,
     prev_day_close: Optional[float],
+    min_required_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
     vwap_sl_buffer_pct: float = 0.0005,
     max_gap_pct: float = 2.0,
 ) -> Dict[str, Any]:
     logs: List[str] = []
     risk_per_trade = round(saved_capital * 0.01, 2)
     logs.append(f"[Strategy 1: VWAP Pullback] Using saved capital ₹{saved_capital:,.2f}; 1% risk_per_trade = ₹{risk_per_trade:,.2f}.")
+
+    if saved_capital < min_required_capital:
+        logs.append(
+            f"[VWAP Capital Guard] Available capital ₹{saved_capital:,.2f} < required ₹{min_required_capital:,.2f} -> NOT TAKING TRADE."
+        )
+        return {"valid": False, "capital_shortfall": True, "logs": logs}
 
     if not candles:
         logs.append("[VWAP Filter] No candle data provided -> FAILOVER.")
@@ -204,10 +212,17 @@ def _evaluate_one_hour_breakout(
     symbol: str,
     candles: List[IntradayCandle],
     saved_capital: float,
+    min_required_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
 ) -> Dict[str, Any]:
     logs: List[str] = []
     risk_per_trade = round(saved_capital * 0.01, 2)
     logs.append(f"[Strategy 2: 1-Hour Breakout] Failover active. Saved capital=₹{saved_capital:,.2f}, 1% risk=₹{risk_per_trade:,.2f}.")
+
+    if saved_capital < min_required_capital:
+        logs.append(
+            f"[1H Capital Guard] Available capital ₹{saved_capital:,.2f} < required ₹{min_required_capital:,.2f} -> NO TRADE."
+        )
+        return {"valid": False, "capital_shortfall": True, "logs": logs}
 
     if len(candles) < 3:
         logs.append("[1H Breakout] Insufficient candles to build first 1-hour candle -> NO TRADE.")
@@ -300,15 +315,20 @@ def run_autotrade_engine(
     prev_day_close: Optional[float] = None,
     execution_mode: Literal["PAPER", "LIVE"] = "PAPER",
     broker_client: Any = None,
+    s1_min_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
+    s2_min_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
 ) -> Dict[str, Any]:
     """
     Runs Strategy 1 (VWAP Pullback) -> Failover to Strategy 2 (1-Hour Breakout) -> "No valid trade today".
     Restricted strictly to NIFTY 50 (NSE/NFO) and SENSEX (BSE/BFO).
+    Enforces strategy minimum capital requirement before taking any trade.
     """
     norm_sym = symbol.upper().strip()
     if norm_sym not in ALLOWED_MARKETS:
         return {
             "capital": saved_capital,
+            "required_capital": min(s1_min_capital, s2_min_capital),
+            "capital_requirement_met": saved_capital >= min(s1_min_capital, s2_min_capital),
             "strategy_used": "None",
             "risk_per_trade": round(saved_capital * 0.01, 2),
             "stop_loss": 0.0,
@@ -333,6 +353,7 @@ def run_autotrade_engine(
         daily_turnover_inr=daily_turnover_inr,
         major_news_event=major_news_event,
         prev_day_close=prev_day_close,
+        min_required_capital=s1_min_capital,
     )
     all_logs.extend(s1["logs"])
 
@@ -353,6 +374,8 @@ def run_autotrade_engine(
         all_logs.append(f"[Angel One API] {api_status['status']}: {api_status['detail']}")
         return {
             "capital": saved_capital,
+            "required_capital": s1_min_capital,
+            "capital_requirement_met": True,
             "strategy_used": "VWAP Pullback",
             "risk_per_trade": s1["risk_per_trade"],
             "stop_loss": s1["stop_loss"],
@@ -369,7 +392,12 @@ def run_autotrade_engine(
 
     # Step 2: Failover to Strategy 2 (1-Hour Breakout)
     all_logs.append("Failover triggered: Switching from Strategy 1 (VWAP Pullback) to Strategy 2 (1-Hour Breakout).")
-    s2 = _evaluate_one_hour_breakout(symbol=symbol, candles=candles, saved_capital=saved_capital)
+    s2 = _evaluate_one_hour_breakout(
+        symbol=symbol,
+        candles=candles,
+        saved_capital=saved_capital,
+        min_required_capital=s2_min_capital,
+    )
     all_logs.extend(s2["logs"])
 
     if s2["valid"]:
@@ -389,6 +417,8 @@ def run_autotrade_engine(
         all_logs.append(f"[Angel One API] {api_status['status']}: {api_status['detail']}")
         return {
             "capital": saved_capital,
+            "required_capital": s2_min_capital,
+            "capital_requirement_met": True,
             "strategy_used": "1-Hour Breakout",
             "risk_per_trade": s2["risk_per_trade"],
             "stop_loss": s2["stop_loss"],
@@ -403,10 +433,19 @@ def run_autotrade_engine(
             "angel_one_api": api_status,
         }
 
-    # Step 3: Both strategies failed
-    all_logs.append("Both Strategy 1 (VWAP Pullback) and Strategy 2 (1-Hour Breakout) produced no valid trade today.")
+    # Step 3: Both strategies failed (check if rejected due to capital requirement)
+    capital_shortfall = bool(s1.get("capital_shortfall") and s2.get("capital_shortfall"))
+    min_req = min(s1_min_capital, s2_min_capital)
+    if capital_shortfall:
+        msg = f"Capital ₹{saved_capital:,.0f} below strategy requirement (₹{min_req:,.0f}) — no trade taken."
+        all_logs.append(msg)
+    else:
+        msg = "No valid trade today"
+        all_logs.append("Both Strategy 1 (VWAP Pullback) and Strategy 2 (1-Hour Breakout) produced no valid trade today.")
     return {
         "capital": saved_capital,
+        "required_capital": min_req,
+        "capital_requirement_met": not capital_shortfall,
         "strategy_used": "None",
         "risk_per_trade": round(saved_capital * 0.01, 2),
         "stop_loss": 0.0,
@@ -416,9 +455,9 @@ def run_autotrade_engine(
         "entry_price": 0.0,
         "trade_valid": False,
         "failover_triggered": True,
-        "message": "No valid trade today",
+        "message": msg,
         "logs": all_logs,
-        "angel_one_api": {"action": "NONE", "status": "IDLE", "detail": "No order placed (No valid trade today)."},
+        "angel_one_api": {"action": "NONE", "status": "IDLE", "detail": f"No order placed ({msg})."},
     }
 
 
@@ -563,6 +602,8 @@ def backtest_autotrade_strategy(
     candles: List[IntradayCandle],
     saved_capital: float,
     slippage_pts: float = 0.5,
+    s1_min_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
+    s2_min_capital: float = DEFAULT_STRATEGY_MIN_CAPITAL_INR,
 ) -> Dict[str, Any]:
     """
     Replays multi-day intraday candles using Strategy 1 (VWAP Pullback) ->
@@ -658,6 +699,8 @@ def backtest_autotrade_strategy(
                 candles=day_bars[: idx + 1],
                 daily_turnover_inr=1_000_000_000.0,
                 execution_mode="PAPER",
+                s1_min_capital=s1_min_capital,
+                s2_min_capital=s2_min_capital,
             )
             if res["trade_valid"]:
                 open_trade = {

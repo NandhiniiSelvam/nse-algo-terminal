@@ -46,7 +46,10 @@ interface PlatformContextValue {
 
   account: AccountSummary;
   savedCapitalInr: number;
+  requiredCapitalInr: number;
+  meetsStrategyRequirement: boolean;
   saveCapital: (amount: number) => Promise<void>;
+  fetchBrokerBalance: () => Promise<{ ok: boolean; msg: string; balance?: number }>;
   setCustomCapitalOverride: (amount: number | null) => void;
 
   strategies: Strategy[];
@@ -111,11 +114,11 @@ const EMPTY_LIVE_ACCOUNT: AccountSummary = {
 const EMPTY_PAPER_ACCOUNT: AccountSummary = {
   brokerName: 'Angel One SmartAPI',
   clientCodeMasked: 'PAPER-LEDGER',
-  totalBalanceInr: 100000,
-  availableCapitalInr: 100000,
+  totalBalanceInr: 10000,
+  availableCapitalInr: 10000,
   customCapitalOverrideInr: null,
   usedMarginInr: 0,
-  availableMarginInr: 100000,
+  availableMarginInr: 10000,
   collateralInr: 0,
   lastSyncedAt: 'Isolated Paper Ledger',
 };
@@ -127,10 +130,11 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [confirmLiveTradingModal, setConfirmLiveTradingModal] = useState(false);
 
   const [savedCapitalInr, setSavedCapitalInr] = useState<number>(() => {
-    const raw = localStorage.getItem('apex_saved_capital_inr');
-    const parsed = raw ? Number(raw) : 100000;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 100000;
+    const raw = localStorage.getItem('apex_saved_capital_inr_v2');
+    const parsed = raw ? Number(raw) : 10000;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 10000;
   });
+  const [requiredCapitalInr, setRequiredCapitalInr] = useState<number>(50000);
   const [customCapitalOverride, setCustomCapitalOverride] = useState<number | null>(null);
   const [strategies, setStrategies] = useState<Strategy[]>(INITIAL_STRATEGIES);
   const [autoSelectorMode, setAutoSelectorMode] = useState<AutoSelectorMode>('CONSERVATIVE');
@@ -231,26 +235,78 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const rounded = Math.round(amount * 100) / 100;
     setSavedCapitalInr(rounded);
     setCustomCapitalOverride(rounded);
-    localStorage.setItem('apex_saved_capital_inr', String(rounded));
+    localStorage.setItem('apex_saved_capital_inr_v2', String(rounded));
     setRiskState((prev) => ({
       ...prev,
       initialRiskPerTradeInr: Math.round(rounded * 0.01 * 100) / 100,
     }));
     if (isBackendConfigured()) {
       try {
-        await backendApi.updateSavedCapital(rounded);
+        const res = await backendApi.updateSavedCapital(rounded);
+        if (res.required_capital_inr) setRequiredCapitalInr(res.required_capital_inr);
       } catch {
-        // Keep local saved capital synced even if backend JWT isn't active yet
+        // Keep local saved capital synced even if backend unreachable
       }
     }
     pushNotification({
-      severity: 'SUCCESS',
+      severity: rounded >= requiredCapitalInr ? 'SUCCESS' : 'WARNING',
       category: 'STRATEGY_STATE',
       title: `Saved Capital Updated: ₹${rounded.toLocaleString('en-IN')}`,
-      message: `All autotrader calculations now use ₹${rounded.toLocaleString('en-IN')} (1% risk = ₹${(rounded * 0.01).toLocaleString('en-IN')}).`,
+      message:
+        rounded >= requiredCapitalInr
+          ? `Ready to trade (1% risk = ₹${(rounded * 0.01).toLocaleString('en-IN')}).`
+          : `₹${rounded.toLocaleString('en-IN')} is below the ₹${requiredCapitalInr.toLocaleString('en-IN')} strategy requirement — bot will skip trades until requirement is met.`,
     });
     appendAudit('USER', 'SAVED_CAPITAL_UPDATED', `Updated saved capital to ₹${rounded.toLocaleString('en-IN')}`);
   };
+
+  const fetchBrokerBalance = async (): Promise<{ ok: boolean; msg: string; balance?: number }> => {
+    if (!isBackendConfigured()) {
+      return {
+        ok: false,
+        msg: 'Connect your backend URL and Angel One credentials in Settings first to fetch live broker balance.',
+      };
+    }
+    try {
+      const res = await backendApi.fetchBrokerBalance();
+      setSavedCapitalInr(res.saved_capital_inr);
+      setCustomCapitalOverride(res.saved_capital_inr);
+      setRequiredCapitalInr(res.required_capital_inr);
+      localStorage.setItem('apex_saved_capital_inr_v2', String(res.saved_capital_inr));
+      setRiskState((prev) => ({
+        ...prev,
+        initialRiskPerTradeInr: res.risk_per_trade_1pct_inr,
+      }));
+      const msg = res.meets_strategy_requirement
+        ? `Fetched Angel One balance: ₹${res.fetchedBalanceInr.toLocaleString('en-IN')} (meets ₹${res.required_capital_inr.toLocaleString('en-IN')} requirement).`
+        : `Fetched Angel One balance: ₹${res.fetchedBalanceInr.toLocaleString('en-IN')} — below ₹${res.required_capital_inr.toLocaleString('en-IN')} requirement (trades paused).`;
+      pushNotification({
+        severity: res.meets_strategy_requirement ? 'SUCCESS' : 'WARNING',
+        category: 'STRATEGY_STATE',
+        title: `Broker Balance Synced: ₹${res.fetchedBalanceInr.toLocaleString('en-IN')}`,
+        message: msg,
+      });
+      return { ok: true, msg, balance: res.fetchedBalanceInr };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch Angel One balance.';
+      return { ok: false, msg };
+    }
+  };
+
+  React.useEffect(() => {
+    if (!isBackendConfigured()) return;
+    backendApi
+      .getSavedCapital()
+      .then((res) => {
+        setSavedCapitalInr(res.saved_capital_inr);
+        setCustomCapitalOverride(res.saved_capital_inr);
+        if (res.required_capital_inr) setRequiredCapitalInr(res.required_capital_inr);
+        localStorage.setItem('apex_saved_capital_inr_v2', String(res.saved_capital_inr));
+      })
+      .catch(() => {});
+  }, []);
+
+  const meetsStrategyRequirement = savedCapitalInr >= requiredCapitalInr;
 
   const account = useMemo<AccountSummary>(() => {
     const base =
@@ -439,7 +495,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         confirmEnableLive,
         account,
         savedCapitalInr,
+        requiredCapitalInr,
+        meetsStrategyRequirement,
         saveCapital,
+        fetchBrokerBalance,
         setCustomCapitalOverride,
         strategies,
         addStrategy,

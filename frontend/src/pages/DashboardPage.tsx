@@ -30,10 +30,22 @@ const SAMPLE_VWAP_SCAN: SimCandle[] = [
 ];
 
 export const DashboardPage: React.FC = () => {
-  const { savedCapitalInr, saveCapital, riskState, positions, environment, closePosition } = usePlatform();
+  const {
+    savedCapitalInr,
+    requiredCapitalInr,
+    meetsStrategyRequirement,
+    saveCapital,
+    fetchBrokerBalance,
+    riskState,
+    positions,
+    environment,
+    closePosition,
+  } = usePlatform();
 
   const [editingCapital, setEditingCapital] = useState(false);
   const [capitalInput, setCapitalInput] = useState(String(savedCapitalInr));
+  const [balanceNotice, setBalanceNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [fetchingBalance, setFetchingBalance] = useState(false);
   const [chartSymbol, setChartSymbol] = useState<'NIFTY 50' | 'SENSEX'>('NIFTY 50');
   const [chartInterval, setChartInterval] = useState<'5m' | '15m' | '1h'>('5m');
   const [liveCandles, setLiveCandles] = useState<CandlePoint[]>(() =>
@@ -149,17 +161,35 @@ export const DashboardPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {/* Card 1: Capital */}
         <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-400">My Trading Capital</span>
-            <button
-              onClick={() => {
-                setCapitalInput(String(savedCapitalInr));
-                setEditingCapital((v) => !v);
-              }}
-              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-cyan-400 hover:bg-cyan-500/10"
-            >
-              <Pencil className="h-3 w-3" /> Edit
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={fetchingBalance}
+                onClick={async () => {
+                  setFetchingBalance(true);
+                  const res = await fetchBrokerBalance();
+                  setBalanceNotice(res);
+                  setFetchingBalance(false);
+                  await checkMarketNow();
+                }}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                title="Fetch available balance from Angel One"
+              >
+                <RefreshCw className={`h-3 w-3 ${fetchingBalance ? 'animate-spin' : ''}`} />
+                Fetch Balance
+              </button>
+              <button
+                onClick={() => {
+                  setCapitalInput(String(savedCapitalInr));
+                  setEditingCapital((v) => !v);
+                }}
+                className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-cyan-400 hover:bg-cyan-500/10"
+              >
+                <Pencil className="h-3 w-3" /> Edit
+              </button>
+            </div>
           </div>
 
           {editingCapital ? (
@@ -186,8 +216,18 @@ export const DashboardPage: React.FC = () => {
             </div>
           )}
           <p className="mt-2 text-xs text-slate-400">
-            Max risk per trade (1%): <strong className="text-slate-200">₹{onePctRisk.toLocaleString('en-IN')}</strong>
+            1% risk: <strong className="text-slate-200">₹{onePctRisk.toLocaleString('en-IN')}</strong> ·{' '}
+            <span className={meetsStrategyRequirement ? 'text-emerald-400' : 'text-amber-400'}>
+              {meetsStrategyRequirement
+                ? `Meets ₹${requiredCapitalInr.toLocaleString('en-IN')} min`
+                : `Needs ₹${requiredCapitalInr.toLocaleString('en-IN')} min (Trades Paused)`}
+            </span>
           </p>
+          {balanceNotice && (
+            <div className={`mt-2 text-[11px] ${balanceNotice.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+              {balanceNotice.msg}
+            </div>
+          )}
         </div>
 
         {/* Card 2: Today's P&L */}
@@ -394,6 +434,17 @@ export const DashboardPage: React.FC = () => {
                     <div className="mt-0.5 text-sm font-bold text-emerald-400">₹{engineResult.target}</div>
                   </div>
                 </div>
+              </div>
+            ) : !meetsStrategyRequirement ? (
+              <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-100">
+                <div className="font-semibold text-amber-300">
+                  Capital Below Strategy Requirement — No Trade Will Be Taken
+                </div>
+                <p className="mt-1 leading-relaxed text-amber-200/80">
+                  Your current trading capital is <strong>₹{savedCapitalInr.toLocaleString('en-IN')}</strong>, which is
+                  below the <strong>₹{requiredCapitalInr.toLocaleString('en-IN')}</strong> minimum needed for VWAP
+                  Pullback / 1-Hour Breakout. Fetch your Angel One balance or update capital when funded.
+                </p>
               </div>
             ) : (
               <div className="mt-4 rounded-xl border border-slate-800 bg-[#090d16] p-4 text-xs text-slate-300">

@@ -187,6 +187,8 @@ export interface RealNseCandlesResponse {
 
 export interface AutotradeResult {
   capital: number;
+  required_capital?: number;
+  capital_requirement_met?: boolean;
   strategy_used: 'VWAP Pullback' | '1-Hour Breakout' | 'None';
   risk_per_trade: number;
   stop_loss: number;
@@ -249,14 +251,33 @@ export const backendApi = {
   runBacktest: (payload: unknown) =>
     request<unknown>('/engines/backtest', { method: 'POST', body: JSON.stringify(payload) }),
   getSavedCapital: () =>
-    request<{ user_email: string; saved_capital_inr: number; risk_per_trade_1pct_inr: number; updated_at: string }>(
-      '/autotrade/capital'
-    ),
+    request<{
+      user_email: string;
+      saved_capital_inr: number;
+      risk_per_trade_1pct_inr: number;
+      required_capital_inr?: number;
+      meets_strategy_requirement?: boolean;
+      updated_at: string;
+    }>('/autotrade/capital'),
   updateSavedCapital: (saved_capital_inr: number) =>
-    request<{ user_email: string; saved_capital_inr: number; risk_per_trade_1pct_inr: number; updated_at: string }>(
-      '/autotrade/capital',
-      { method: 'PUT', body: JSON.stringify({ saved_capital_inr }) }
-    ),
+    request<{
+      user_email: string;
+      saved_capital_inr: number;
+      risk_per_trade_1pct_inr: number;
+      required_capital_inr?: number;
+      meets_strategy_requirement?: boolean;
+      updated_at: string;
+    }>('/autotrade/capital', { method: 'PUT', body: JSON.stringify({ saved_capital_inr }) }),
+  fetchBrokerBalance: () =>
+    request<{
+      connected: boolean;
+      fetchedBalanceInr: number;
+      saved_capital_inr: number;
+      risk_per_trade_1pct_inr: number;
+      required_capital_inr: number;
+      meets_strategy_requirement: boolean;
+      updated_at: string;
+    }>('/autotrade/fetch-broker-balance', { method: 'POST' }),
   runAutotrade: (payload: unknown) =>
     request<AutotradeResult>('/autotrade/run', { method: 'POST', body: JSON.stringify(payload) }),
   modifyVwapSlTarget: (payload: unknown) =>
@@ -331,10 +352,13 @@ export const backendApi = {
   runLiveBacktest: (
     symbol: 'NIFTY 50' | 'SENSEX' = 'NIFTY 50',
     interval: '5m' | '15m' = '15m',
-    rangeWindow: '5d' | '1mo' = '1mo'
+    rangeWindow: '5d' | '1mo' = '1mo',
+    capital?: number
   ) =>
     request<LiveBacktestReport>(
-      `/market/backtest-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`,
+      `/market/backtest-live?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}${
+        capital && capital > 0 ? `&capital=${encodeURIComponent(capital)}` : ''
+      }`,
       { method: 'POST' }
     ),
   analyzeMarket: (payload: unknown) =>

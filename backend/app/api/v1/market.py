@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.autotrade import _get_or_create_capital
+from app.api.v1.autotrade import _get_or_create_capital, get_strategy_min_capitals
 from app.broker.market_feed import SYMBOL_REGISTRY, fetch_real_nse_candles
 from app.broker.scrip_master import scrip_master
 from app.broker.smartapi_client import smartapi_client
@@ -214,6 +214,7 @@ async def run_autotrade_on_real_nse_data(
         raise HTTPException(status_code=502, detail=f"Failed to load real market candles: {exc}") from exc
 
     cfg = await _get_or_create_capital(db, get_settings().DEFAULT_OPERATOR_EMAIL)
+    s1_min, s2_min = await get_strategy_min_capitals(db)
     raw_candles = feed["candles"]
     latest_date = raw_candles[-1]["timestamp"].split(" ")[0]
     today_bars = [c for c in raw_candles if c["timestamp"].startswith(latest_date)]
@@ -238,6 +239,8 @@ async def run_autotrade_on_real_nse_data(
         candles=intraday_objs,
         daily_turnover_inr=turnover_est,
         execution_mode=execution_mode,
+        s1_min_capital=s1_min,
+        s2_min_capital=s2_min,
     )
     return {
         "feedSource": feed["source"],
@@ -253,6 +256,7 @@ async def run_live_market_backtest(
     symbol: Literal["NIFTY 50", "SENSEX"] = Query(default="NIFTY 50"),
     interval: Literal["5m", "15m"] = Query(default="15m"),
     range_window: Literal["5d", "1mo"] = Query(default="1mo"),
+    capital: Optional[float] = Query(default=None, gt=0),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     api_key = await _optional_angel_api_key(db)
@@ -267,6 +271,8 @@ async def run_live_market_backtest(
         raise HTTPException(status_code=502, detail=f"Failed to fetch historical candles for {symbol}: {exc}") from exc
 
     cfg = await _get_or_create_capital(db, get_settings().DEFAULT_OPERATOR_EMAIL)
+    s1_min, s2_min = await get_strategy_min_capitals(db)
+    effective_capital = float(capital) if capital is not None else cfg.saved_capital_inr
     candles = [
         IntradayCandle(
             timestamp=c["timestamp"],
@@ -278,7 +284,13 @@ async def run_live_market_backtest(
         )
         for c in feed["candles"]
     ]
-    report = backtest_autotrade_strategy(symbol=symbol, candles=candles, saved_capital=cfg.saved_capital_inr)
+    report = backtest_autotrade_strategy(
+        symbol=symbol,
+        candles=candles,
+        saved_capital=effective_capital,
+        s1_min_capital=s1_min,
+        s2_min_capital=s2_min,
+    )
     return {
         "feedSource": feed["source"],
         "candleCount": len(candles),

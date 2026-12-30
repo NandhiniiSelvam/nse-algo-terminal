@@ -150,12 +150,23 @@ function getCurrentIstHhmm(): string {
 }
 
 export const TerminalPage: React.FC = () => {
-  const { environment, riskState, savedCapitalInr, pushNotification, triggerEmergencyShutdown } = usePlatform();
+  const {
+    environment,
+    riskState,
+    savedCapitalInr,
+    requiredCapitalInr,
+    meetsStrategyRequirement,
+    fetchBrokerBalance,
+    pushNotification,
+    triggerEmergencyShutdown,
+  } = usePlatform();
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>('NIFTY');
   const [interval, setIntervalTf] = useState<'1m' | '5m' | '15m' | '1h'>('5m');
   const [refreshMs, setRefreshMs] = useState<number>(300000); // Default 5 minutes
   const [loading, setLoading] = useState<boolean>(false);
+  const [balanceNotice, setBalanceNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [fetchingBalance, setFetchingBalance] = useState<boolean>(false);
 
   const [candles, setCandles] = useState<CandlePoint[]>(() => (isBackendConfigured() ? [] : DEMO_NIFTY_CANDLES));
   const [chartSource, setChartSource] = useState<string>(isBackendConfigured() ? 'Connecting...' : 'Sample Data');
@@ -347,6 +358,7 @@ export const TerminalPage: React.FC = () => {
         dailyTurnoverCr: 1840,
         majorNewsEvent: false,
         mode: environment,
+        minRequiredCapital: requiredCapitalInr,
       });
     }
 
@@ -357,6 +369,7 @@ export const TerminalPage: React.FC = () => {
 
     if (
       !autoDeployEnabled ||
+      !meetsStrategyRequirement ||
       !result ||
       !result.trade_valid ||
       result.strategy_used === 'None' ||
@@ -617,30 +630,66 @@ export const TerminalPage: React.FC = () => {
                 <div>
                   <h2 className="text-sm font-bold text-slate-100">Deployed Strategies</h2>
                   <p className="text-xs text-slate-400">
-                    Automatically enters &amp; exits trades using ₹{savedCapitalInr.toLocaleString('en-IN')} capital (max ₹
-                    {onePctRisk.toLocaleString('en-IN')} risk)
+                    Capital: ₹{savedCapitalInr.toLocaleString('en-IN')} (1% risk ₹{onePctRisk.toLocaleString('en-IN')}) ·
+                    Required: ₹{requiredCapitalInr.toLocaleString('en-IN')}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !autoDeployEnabled;
-                  setAutoDeployEnabled(next);
-                  if (isBackendConfigured()) {
-                    backendApi.setSchedulerMode(environment, next).catch(() => {});
-                  }
-                }}
-                className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                  autoDeployEnabled
-                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border border-slate-700 bg-slate-800 text-slate-400'
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={fetchingBalance}
+                  onClick={async () => {
+                    setFetchingBalance(true);
+                    const res = await fetchBrokerBalance();
+                    setBalanceNotice(res);
+                    setFetchingBalance(false);
+                  }}
+                  className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${fetchingBalance ? 'animate-spin' : ''}`} />
+                  Fetch Balance
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoDeployEnabled;
+                    setAutoDeployEnabled(next);
+                    if (isBackendConfigured()) {
+                      backendApi.setSchedulerMode(environment, next).catch(() => {});
+                    }
+                  }}
+                  className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    autoDeployEnabled
+                      ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border border-slate-700 bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {autoDeployEnabled ? 'Auto-Trading ON' : 'Paused'}
+                </button>
+              </div>
+            </div>
+
+            {!meetsStrategyRequirement && (
+              <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                <strong className="text-amber-300">Capital Requirement Not Met:</strong> ₹
+                {savedCapitalInr.toLocaleString('en-IN')} is below the ₹{requiredCapitalInr.toLocaleString('en-IN')}{' '}
+                needed by the strategies — <strong>no trades will be taken</strong>.
+              </div>
+            )}
+
+            {balanceNotice && (
+              <div
+                className={`mt-2 rounded-xl border px-3.5 py-2 text-xs ${
+                  balanceNotice.ok
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
                 }`}
               >
-                <Power className="h-3.5 w-3.5" />
-                {autoDeployEnabled ? 'Auto-Trading ON' : 'Paused'}
-              </button>
-            </div>
+                {balanceNotice.msg}
+              </div>
+            )}
 
             <div className="mt-3 rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-[11px] text-slate-400">
               <strong className="text-cyan-300">Trading-Day Bot ({environment}):</strong> {schedulerSummary}

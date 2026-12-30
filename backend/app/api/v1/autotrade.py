@@ -6,10 +6,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_optional_user
 from app.broker.smartapi_client import smartapi_client
 from app.core.config import get_settings
-from app.db.models import AuditLog, Order, Position, Trade, User, UserCapitalConfig
+from app.core.security import decrypt_secret
+from app.db.models import AuditLog, BrokerCredential, Order, Position, Strategy, Trade, User, UserCapitalConfig
 from app.db.session import get_db
 from app.strategies.autotrader import (
     IntradayCandle,
@@ -65,21 +66,31 @@ async def _get_or_create_capital(db: AsyncSession, email: str) -> UserCapitalCon
     res = await db.execute(select(UserCapitalConfig).where(UserCapitalConfig.user_email == email))
     cfg = res.scalar_one_or_none()
     if cfg is None:
-        cfg = UserCapitalConfig(user_email=email, saved_capital_inr=100000.0)
+        cfg = UserCapitalConfig(user_email=email, saved_capital_inr=10000.0)
         db.add(cfg)
         await db.commit()
         await db.refresh(cfg)
     return cfg
 
 
+async def get_strategy_min_capitals(db: AsyncSession) -> tuple[float, float]:
+    res = await db.execute(select(Strategy).where(Strategy.id.in_(["strat-vwap-pullback", "strat-1h-breakout"])))
+    by_id = {s.id: float(s.required_capital_inr) for s in res.scalars().all()}
+    return by_id.get("strat-vwap-pullback", 50000.0), by_id.get("strat-1h-breakout", 50000.0)
+
+
 @router.get("/capital")
 async def get_saved_capital(db: AsyncSession = Depends(get_db)) -> dict:
     email = get_settings().DEFAULT_OPERATOR_EMAIL
     cfg = await _get_or_create_capital(db, email)
+    s1_min, s2_min = await get_strategy_min_capitals(db)
+    min_req = min(s1_min, s2_min)
     return {
         "user_email": cfg.user_email,
         "saved_capital_inr": cfg.saved_capital_inr,
         "risk_per_trade_1pct_inr": round(cfg.saved_capital_inr * 0.01, 2),
+        "required_capital_inr": min_req,
+        "meets_strategy_requirement": cfg.saved_capital_inr >= min_req,
         "updated_at": cfg.updated_at.isoformat(),
     }
 
@@ -87,17 +98,20 @@ async def get_saved_capital(db: AsyncSession = Depends(get_db)) -> dict:
 @router.put("/capital")
 async def update_saved_capital(
     body: CapitalUpdateRequest,
-    user: User = Depends(get_current_user),
+    user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    cfg = await _get_or_create_capital(db, user.email)
+    email = user.email if user else get_settings().DEFAULT_OPERATOR_EMAIL
+    cfg = await _get_or_create_capital(db, email)
     old_val = cfg.saved_capital_inr
     cfg.saved_capital_inr = round(body.saved_capital_inr, 2)
+    s1_min, s2_min = await get_strategy_min_capitals(db)
+    min_req = min(s1_min, s2_min)
     db.add(
         AuditLog(
             actor="USER",
             action="SAVED_CAPITAL_UPDATED",
-            detail=f"{user.email} updated saved capital: ₹{old_val:,.2f} -> ₹{cfg.saved_capital_inr:,.2f}",
+            detail=f"{email} updated saved capital: ₹{old_val:,.2f} -> ₹{cfg.saved_capital_inr:,.2f}",
             severity="INFO",
         )
     )
@@ -107,6 +121,68 @@ async def update_saved_capital(
         "user_email": cfg.user_email,
         "saved_capital_inr": cfg.saved_capital_inr,
         "risk_per_trade_1pct_inr": round(cfg.saved_capital_inr * 0.01, 2),
+        "required_capital_inr": min_req,
+        "meets_strategy_requirement": cfg.saved_capital_inr >= min_req,
+        "updated_at": cfg.updated_at.isoformat(),
+    }
+
+
+@router.post("/fetch-broker-balance")
+async def fetch_broker_balance(
+    user: Optional[User] = Depends(get_optional_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Fetches available cash balance from Angel One SmartAPI getRMS and updates saved trading capital."""
+    email = user.email if user else get_settings().DEFAULT_OPERATOR_EMAIL
+    cred_res = await db.execute(select(BrokerCredential).limit(1))
+    cred = cred_res.scalar_one_or_none()
+    if cred is None or not cred.api_key_enc:
+        raise HTTPException(
+            status_code=400,
+            detail="Angel One SmartAPI is not configured yet. Go to Settings to save and connect your broker API credentials.",
+        )
+
+    try:
+        api_key = decrypt_secret(cred.api_key_enc)
+        if not smartapi_client.session.connected or not smartapi_client.session.jwt_token:
+            await smartapi_client.authenticate_with_totp(
+                client_code=decrypt_secret(cred.client_code_enc),
+                api_key=api_key,
+                pin=decrypt_secret(cred.pin_enc),
+                totp_secret=decrypt_secret(cred.totp_secret_enc),
+                static_ipv4=cred.static_ipv4,
+            )
+        funds = await smartapi_client.fetch_funds(api_key=api_key)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Unable to fetch balance from Angel One SmartAPI: {exc}") from exc
+
+    raw_cash = funds.get("availablecash") or funds.get("net") or funds.get("availableintradaypayin") or 0
+    try:
+        fetched_balance = round(float(str(raw_cash).replace(",", "")), 2)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=f"Unexpected SmartAPI balance payload: {funds}") from exc
+
+    cfg = await _get_or_create_capital(db, email)
+    cfg.saved_capital_inr = fetched_balance
+    s1_min, s2_min = await get_strategy_min_capitals(db)
+    min_req = min(s1_min, s2_min)
+    db.add(
+        AuditLog(
+            actor="BROKER_RMS",
+            action="BROKER_BALANCE_FETCHED",
+            detail=f"Synced Angel One available cash balance: ₹{fetched_balance:,.2f}",
+            severity="INFO",
+        )
+    )
+    await db.commit()
+    await db.refresh(cfg)
+    return {
+        "connected": True,
+        "fetchedBalanceInr": fetched_balance,
+        "saved_capital_inr": cfg.saved_capital_inr,
+        "risk_per_trade_1pct_inr": round(cfg.saved_capital_inr * 0.01, 2),
+        "required_capital_inr": min_req,
+        "meets_strategy_requirement": cfg.saved_capital_inr >= min_req,
         "updated_at": cfg.updated_at.isoformat(),
     }
 
@@ -121,6 +197,7 @@ async def run_autotrade(
 
     email = get_settings().DEFAULT_OPERATOR_EMAIL
     cfg = await _get_or_create_capital(db, email)
+    s1_min, s2_min = await get_strategy_min_capitals(db)
     candles = [IntradayCandle(**c.model_dump()) for c in body.candles]
 
     result = run_autotrade_engine(
@@ -134,6 +211,8 @@ async def run_autotrade(
         prev_day_close=body.prev_day_close,
         execution_mode=body.execution_mode,
         broker_client=smartapi_client,
+        s1_min_capital=s1_min,
+        s2_min_capital=s2_min,
     )
 
     if result["trade_valid"]:

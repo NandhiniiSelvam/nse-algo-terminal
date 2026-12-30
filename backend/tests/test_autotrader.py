@@ -15,6 +15,7 @@ from app.main import app  # noqa: E402
 
 @pytest.fixture(autouse=True)
 async def setup_autotrade_db():
+    os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./test_autotrader.db"
     if os.path.exists("test_autotrader.db"):
         os.remove("test_autotrader.db")
     get_settings.cache_clear()
@@ -54,15 +55,32 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         headers = await _auth_headers(client)
 
-        # 1. Read default saved capital (100,000) then update to 200,000
+        # 1. Read default saved capital (10,000) -> refuses trade below ₹50,000 strategy requirement
         cap0 = await client.get("/api/v1/autotrade/capital")
         assert cap0.status_code == 200
-        assert cap0.json()["saved_capital_inr"] == 100000.0
+        assert cap0.json()["saved_capital_inr"] == 10000.0
+        assert cap0.json()["meets_strategy_requirement"] is False
 
+        blocked = await client.post(
+            "/api/v1/autotrade/run",
+            json={
+                "symbol": "NIFTY 50",
+                "candles": _vwap_pullback_candles(),
+                "daily_turnover_inr": 800_000_000.0,
+                "major_news_event": False,
+                "execution_mode": "PAPER",
+            },
+        )
+        assert blocked.status_code == 200
+        assert blocked.json()["trade_valid"] is False
+        assert blocked.json()["capital_requirement_met"] is False
+
+        # Update capital to 200,000 (meets requirement) -> Strategy 1 executes
         cap1 = await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 200000.0}, headers=headers)
         assert cap1.status_code == 200
         assert cap1.json()["saved_capital_inr"] == 200000.0
         assert cap1.json()["risk_per_trade_1pct_inr"] == 2000.0
+        assert cap1.json()["meets_strategy_requirement"] is True
 
         # 2. Run autotrader on NIFTY 50 -> must use updated 200,000 capital and select Strategy 1 (VWAP Pullback)
         res = await client.post(
@@ -98,6 +116,9 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
 @pytest.mark.asyncio
 async def test_failover_to_1h_breakout_and_no_valid_trade_today():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Ensure capital meets strategy requirement for breakout test
+        await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 100000.0})
+
         # 1. Time after 11:30 AM (12:00) -> Strategy 1 fails over to Strategy 2 (1-Hour Breakout)
         breakout_candles = [
             {"timestamp": "2026-12-14 09:15", "open": 1000, "high": 1012, "low": 996, "close": 1008, "volume": 100000},
@@ -183,7 +204,19 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
     vwap_bars = _vwap_pullback_candles()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        # 1. Sync scheduler mode via API
+        # 0. With default 10,000 capital (< 50,000 requirement), scheduler must skip trades
+        factory = get_session_factory()
+        async with factory() as db:
+            res_low = await run_trading_day_tick(
+                db,
+                override_mode="PAPER",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+            )
+            assert res_low["openedCount"] == 0
+
+        # 1. Sync scheduler mode & update capital >= 50,000 via API
+        await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 100000.0})
         upd = await client.put(
             "/api/v1/autotrade/scheduler/mode",
             json={"active_mode": "PAPER", "auto_trading_enabled": True},
@@ -191,7 +224,6 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
         assert upd.status_code == 200
         assert upd.json()["activeMode"] == "PAPER"
 
-        factory = get_session_factory()
         async with factory() as db:
             # 2. Trading-day tick in PAPER mode opens VWAP Pullback position automatically
             res_open = await run_trading_day_tick(
@@ -236,3 +268,48 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
         st = await client.get("/api/v1/autotrade/scheduler/status")
         assert st.status_code == 200
         assert "activeMode" in st.json()
+
+
+@pytest.mark.asyncio
+async def test_fetch_broker_balance_syncs_capital(monkeypatch):
+    from app.broker.smartapi_client import smartapi_client
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = await _auth_headers(client)
+
+        # Before saving Angel One settings, fetch-broker-balance returns 400 honestly
+        no_cred = await client.post("/api/v1/autotrade/fetch-broker-balance")
+        assert no_cred.status_code == 400
+
+        # Save encrypted broker settings
+        await client.put(
+            "/api/v1/settings/broker",
+            json={
+                "client_code": "A12345",
+                "api_key": "test-api-key",
+                "pin": "1234",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+                "static_ipv4": "1.2.3.4",
+                "max_ops": 9,
+            },
+            headers=headers,
+        )
+
+        # Mock connected SmartAPI RMS balance fetch
+        smartapi_client.session.connected = True
+        smartapi_client.session.jwt_token = "mock-jwt"
+
+        async def mock_fetch_funds(api_key: str):
+            return {"availablecash": "62500.50", "net": "62500.50"}
+
+        monkeypatch.setattr(smartapi_client, "fetch_funds", mock_fetch_funds)
+        res = await client.post("/api/v1/autotrade/fetch-broker-balance")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["fetchedBalanceInr"] == 62500.50
+        assert body["saved_capital_inr"] == 62500.50
+        assert body["meets_strategy_requirement"] is True
+
+        # Reset mock session state
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None

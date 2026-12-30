@@ -30,6 +30,7 @@ from app.db.models import (
     Notification,
     Order,
     Position,
+    Strategy,
     Trade,
     UserCapitalConfig,
 )
@@ -143,7 +144,14 @@ async def run_trading_day_tick(
             select(UserCapitalConfig).where(UserCapitalConfig.user_email == settings.DEFAULT_OPERATOR_EMAIL)
         )
         cap_cfg = cap_res.scalar_one_or_none()
-        saved_capital = cap_cfg.saved_capital_inr if cap_cfg else 100000.0
+        saved_capital = cap_cfg.saved_capital_inr if cap_cfg else 10000.0
+
+        strat_res = await db.execute(
+            select(Strategy).where(Strategy.id.in_(["strat-vwap-pullback", "strat-1h-breakout"]))
+        )
+        strat_reqs = {s.id: float(s.required_capital_inr) for s in strat_res.scalars().all()}
+        s1_min_cap = strat_reqs.get("strat-vwap-pullback", 50000.0)
+        s2_min_cap = strat_reqs.get("strat-1h-breakout", 50000.0)
 
         risk = await get_or_create_today_risk(db, mode)
         live_api_key: Optional[str] = None
@@ -355,6 +363,8 @@ async def run_trading_day_tick(
                 daily_turnover_inr=turnover_est,
                 execution_mode="LIVE" if mode == "LIVE" else "PAPER",
                 broker_client=smartapi_client,
+                s1_min_capital=s1_min_cap,
+                s2_min_capital=s2_min_cap,
             )
 
             if not result["trade_valid"]:

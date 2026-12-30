@@ -22,11 +22,11 @@ export const NIFTY_SENSEX_MARKETS = [
 export const DEMO_ACCOUNT: AccountSummary = {
   brokerName: 'Angel One SmartAPI',
   clientCodeMasked: 'DEMO-A1***84',
-  totalBalanceInr: 100000,
-  availableCapitalInr: 100000,
-  customCapitalOverrideInr: 100000,
-  usedMarginInr: 12180,
-  availableMarginInr: 87820,
+  totalBalanceInr: 10000,
+  availableCapitalInr: 10000,
+  customCapitalOverrideInr: 10000,
+  usedMarginInr: 0,
+  availableMarginInr: 10000,
   collateralInr: 0,
   lastSyncedAt: 'Saved Capital Active',
 };

@@ -95,7 +95,7 @@ export const BacktestingPage: React.FC = () => {
     }
     setLoading(true);
     try {
-      const res = await backendApi.runLiveBacktest(symbol, interval, rangeWindow);
+      const res = await backendApi.runLiveBacktest(symbol, interval, rangeWindow, savedCapitalInr);
       setReport(res);
     } catch {
       setReport(buildOfflineSampleReport(symbol, savedCapitalInr));

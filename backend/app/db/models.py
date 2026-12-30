@@ -216,7 +216,7 @@ class UserCapitalConfig(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
-    saved_capital_inr: Mapped[float] = mapped_column(Float, default=100000.0, nullable=False)
+    saved_capital_inr: Mapped[float] = mapped_column(Float, default=10000.0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 

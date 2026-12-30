@@ -6,18 +6,22 @@ from app.core.config import get_settings
 from app.db.models import Base
 
 _engine: AsyncEngine | None = None
+_engine_url: str | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def get_engine() -> AsyncEngine:
-    global _engine
-    if _engine is None:
-        settings = get_settings()
+    global _engine, _engine_url, _session_factory
+    settings = get_settings()
+    target_url = settings.resolved_database_url
+    if _engine is None or _engine_url != target_url:
         _engine = create_async_engine(
-            settings.resolved_database_url,
+            target_url,
             echo=False,
             pool_pre_ping=True,
         )
+        _engine_url = target_url
+        _session_factory = None
     return _engine
 
 

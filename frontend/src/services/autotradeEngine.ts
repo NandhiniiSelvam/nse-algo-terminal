@@ -46,13 +46,16 @@ export function runClientAutotradeEngine(params: {
   dailyTurnoverCr: number;
   majorNewsEvent: boolean;
   mode: 'DEMO' | 'PAPER' | 'LIVE';
+  minRequiredCapital?: number;
 }): AutotradeResult {
-  const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode } = params;
+  const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode, minRequiredCapital = 50000 } = params;
   const riskPerTrade = Number((savedCapital * 0.01).toFixed(2));
   const normSym = symbol.toUpperCase().trim();
   if (normSym !== 'NIFTY 50' && normSym !== 'NIFTY' && normSym !== 'SENSEX') {
     return {
       capital: savedCapital,
+      required_capital: minRequiredCapital,
+      capital_requirement_met: savedCapital >= minRequiredCapital,
       strategy_used: 'None',
       risk_per_trade: riskPerTrade,
       stop_loss: 0,
@@ -68,6 +71,28 @@ export function runClientAutotradeEngine(params: {
   }
   const logs: string[] = [`Market: ${symbol} | Retrieved latest saved capital: ₹${savedCapital.toLocaleString('en-IN')}.`];
   logs.push(`[Strategy 1: VWAP Pullback] Risk per trade (1%) = ₹${riskPerTrade.toLocaleString('en-IN')}.`);
+
+  if (savedCapital < minRequiredCapital) {
+    const msg = `Capital ₹${savedCapital.toLocaleString('en-IN')} below strategy requirement (₹${minRequiredCapital.toLocaleString('en-IN')}) — no trade taken.`;
+    logs.push(`[Capital Guard] ${msg}`);
+    return {
+      capital: savedCapital,
+      required_capital: minRequiredCapital,
+      capital_requirement_met: false,
+      strategy_used: 'None',
+      risk_per_trade: riskPerTrade,
+      stop_loss: 0,
+      target: 0,
+      quantity: 0,
+      direction: 'NONE',
+      entry_price: 0,
+      trade_valid: false,
+      logs,
+      failover_triggered: true,
+      message: msg,
+      angel_one_api: { action: 'NONE', status: 'CAPITAL_REQUIREMENT_NOT_MET' },
+    };
+  }
 
   const latest = candles[candles.length - 1];
   const barTime = hhmm(latest.timestamp);

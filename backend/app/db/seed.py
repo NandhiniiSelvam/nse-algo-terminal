@@ -27,7 +27,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
         select(UserCapitalConfig).where(UserCapitalConfig.user_email == settings.DEFAULT_OPERATOR_EMAIL)
     )
     if res_cap.scalar_one_or_none() is None:
-        db.add(UserCapitalConfig(user_email=settings.DEFAULT_OPERATOR_EMAIL, saved_capital_inr=100000.0))
+        db.add(UserCapitalConfig(user_email=settings.DEFAULT_OPERATOR_EMAIL, saved_capital_inr=10000.0))
 
     # Delete all previous strategies; keep only VWAP Pullback & 1-Hour Breakout
     keep_ids = ("strat-vwap-pullback", "strat-1h-breakout")
