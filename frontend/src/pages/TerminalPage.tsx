@@ -167,6 +167,7 @@ export const TerminalPage: React.FC = () => {
   // Automated Strategy Deployment State (No manual Buy/Sell)
   const [autoDeployEnabled, setAutoDeployEnabled] = useState<boolean>(true);
   const [lastScanAt, setLastScanAt] = useState<string>('Pending');
+  const [schedulerSummary, setSchedulerSummary] = useState<string>('24/7 Trading-Day Bot active across modes');
   const [latestEvaluation, setLatestEvaluation] = useState<AutotradeResult | null>(null);
   const [openAutoPositions, setOpenAutoPositions] = useState<AutoDeployedPosition[]>([]);
   const [closedAutoTrades, setClosedAutoTrades] = useState<AutoClosedTrade[]>([]);
@@ -443,6 +444,62 @@ export const TerminalPage: React.FC = () => {
         volume: c.volume,
       }));
       await evaluateAndManageAutoLifecycle(targetMarket, tf, simCandles, candleRes.latestPrice);
+
+      try {
+        const sched = await backendApi.getSchedulerStatus();
+        setSchedulerSummary(sched.lastTickSummary);
+        if (sched.openPositions.length > 0) {
+          setOpenAutoPositions((prev) => {
+            const dbMapped: AutoDeployedPosition[] = sched.openPositions.map((p) => ({
+              id: p.id,
+              market: p.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY',
+              symbol: p.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY 50',
+              strategyUsed: p.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
+              signalBias: p.side === 'SELL' || p.side === 'SHORT' ? 'SHORT' : 'LONG',
+              entryPrice: p.entryPremium,
+              currentPrice: p.currentPremium,
+              stopLoss: p.stopLossPrice,
+              target: p.targetPrice,
+              quantity: p.quantity,
+              unrealizedPnl: p.unrealizedPnlInr,
+              slMode: p.trailingSlActive ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
+              barTimestamp: p.openedAt,
+              deployedAt: p.openedAt,
+              brokerOrderId: p.id,
+            }));
+            const mergedIds = new Set(dbMapped.map((d) => d.id));
+            return [...dbMapped, ...prev.filter((p) => !mergedIds.has(p.id) && p.market !== targetMarket)];
+          });
+        }
+        if (sched.recentTrades.length > 0) {
+          setClosedAutoTrades((prev) => {
+            const dbClosed: AutoClosedTrade[] = sched.recentTrades.map((t) => ({
+              id: t.id,
+              market: t.symbol === 'SENSEX' ? 'SENSEX' : 'NIFTY',
+              strategyUsed: t.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
+              signalBias: 'LONG',
+              entryPrice: t.entryPrice,
+              exitPrice: t.exitPrice,
+              quantity: t.quantity,
+              realizedPnl: t.netPnlInr,
+              exitReason:
+                t.exitReason === 'TARGET_HIT'
+                  ? 'Target Hit'
+                  : t.exitReason === 'SL_HIT'
+                    ? 'Stop-Loss Hit'
+                    : t.exitReason === 'DAILY_MAX_LOSS_GUARD'
+                      ? '₹800 Daily Loss Guard'
+                      : '3:15 PM Auto Square-Off',
+              barTimestamp: t.closedAt,
+              closedAt: t.closedAt,
+            }));
+            const ids = new Set(dbClosed.map((c) => c.id));
+            return [...dbClosed, ...prev.filter((c) => !ids.has(c.id))];
+          });
+        }
+      } catch {
+        // ignore scheduler hydration errors if offline
+      }
     } catch {
       const demo = buildDemoChain(targetMarket);
       setChain(demo);
@@ -567,7 +624,13 @@ export const TerminalPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setAutoDeployEnabled((v) => !v)}
+                onClick={() => {
+                  const next = !autoDeployEnabled;
+                  setAutoDeployEnabled(next);
+                  if (isBackendConfigured()) {
+                    backendApi.setSchedulerMode(environment, next).catch(() => {});
+                  }
+                }}
                 className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                   autoDeployEnabled
                     ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
@@ -577,6 +640,10 @@ export const TerminalPage: React.FC = () => {
                 <Power className="h-3.5 w-3.5" />
                 {autoDeployEnabled ? 'Auto-Trading ON' : 'Paused'}
               </button>
+            </div>
+
+            <div className="mt-3 rounded-xl border border-slate-800 bg-[#090d16] px-3.5 py-2 text-[11px] text-slate-400">
+              <strong className="text-cyan-300">Trading-Day Bot ({environment}):</strong> {schedulerSummary}
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">

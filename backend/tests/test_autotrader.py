@@ -169,3 +169,70 @@ def test_backtest_autotrade_strategy_multi_day():
     assert report["symbol"] == "NIFTY 50"
     assert report["sampleSize"] >= 1
     assert len(report["equityCurve"]) >= 2
+
+
+@pytest.mark.asyncio
+async def test_trading_day_scheduler_every_mode_open_and_autoclose():
+    from datetime import datetime, timedelta, timezone
+    from app.db.session import get_session_factory
+    from app.workers.autotrade_scheduler import run_trading_day_tick
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    weekday_morning = datetime(2026, 12, 14, 10, 30, tzinfo=ist)  # Monday 10:30 IST
+    weekday_close = datetime(2026, 12, 14, 15, 16, tzinfo=ist)  # Monday 15:16 IST
+    vwap_bars = _vwap_pullback_candles()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Sync scheduler mode via API
+        upd = await client.put(
+            "/api/v1/autotrade/scheduler/mode",
+            json={"active_mode": "PAPER", "auto_trading_enabled": True},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["activeMode"] == "PAPER"
+
+        factory = get_session_factory()
+        async with factory() as db:
+            # 2. Trading-day tick in PAPER mode opens VWAP Pullback position automatically
+            res_open = await run_trading_day_tick(
+                db,
+                override_mode="PAPER",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+            )
+            assert res_open["executed"] is True
+            assert res_open["openedCount"] >= 1
+
+            # 3. Trading-day tick at 3:16 PM IST closes position automatically
+            res_close = await run_trading_day_tick(
+                db,
+                override_mode="PAPER",
+                now_ist=weekday_close,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+            )
+            assert res_close["closedCount"] >= 1
+
+            # 4. DEMO mode also takes trades automatically on valid trading-day setups
+            res_demo = await run_trading_day_tick(
+                db,
+                override_mode="DEMO",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+            )
+            assert res_demo["executed"] is True
+            assert res_demo["mode"] == "DEMO"
+            assert res_demo["openedCount"] >= 1
+
+            # 5. LIVE mode refuses to fake fills when Angel One SmartAPI isn't connected
+            res_live = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+            )
+            assert res_live["openedCount"] == 0
+            assert res_live["markets"]["NIFTY 50"]["status"] == "AWAITING_SMARTAPI_AUTH"
+
+        st = await client.get("/api/v1/autotrade/scheduler/status")
+        assert st.status_code == 200
+        assert "activeMode" in st.json()

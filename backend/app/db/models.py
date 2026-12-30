@@ -218,3 +218,17 @@ class UserCapitalConfig(Base):
     user_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     saved_capital_inr: Mapped[float] = mapped_column(Float, default=100000.0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AutotradeSchedulerConfig(Base):
+    """Persists autonomous trading-day scheduler mode (DEMO / PAPER / LIVE) & last execution tick."""
+
+    __tablename__ = "autotrade_scheduler_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    active_mode: Mapped[str] = mapped_column(String(16), default="PAPER", nullable=False)
+    auto_trading_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_tick_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_tick_summary: Mapped[str] = mapped_column(Text, default="Scheduler initialized", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.broker.smartapi_client import smartapi_client
 from app.core.config import get_settings
-from app.db.models import AuditLog, Order, Position, User, UserCapitalConfig
+from app.db.models import AuditLog, Order, Position, Trade, User, UserCapitalConfig
 from app.db.session import get_db
 from app.strategies.autotrader import (
     IntradayCandle,
@@ -17,6 +17,7 @@ from app.strategies.autotrader import (
     modify_dynamic_vwap_sl_target,
     run_autotrade_engine,
 )
+from app.workers.autotrade_scheduler import get_or_create_scheduler_config, run_trading_day_tick
 
 router = APIRouter(prefix="/autotrade", tags=["Autotrading Engine"])
 
@@ -200,3 +201,93 @@ async def square_off_positions(body: SquareOffRequest, db: AsyncSession = Depend
         )
         await db.commit()
     return outcome
+
+
+class SchedulerModeUpdateRequest(BaseModel):
+    active_mode: Literal["DEMO", "PAPER", "LIVE"]
+    auto_trading_enabled: bool = True
+
+
+@router.get("/scheduler/status")
+async def get_scheduler_status(db: AsyncSession = Depends(get_db)) -> dict:
+    cfg = await get_or_create_scheduler_config(db)
+    pos_res = await db.execute(select(Position).where(Position.execution_env == cfg.active_mode))
+    trd_res = await db.execute(
+        select(Trade).where(Trade.execution_env == cfg.active_mode).order_by(Trade.closed_at.desc()).limit(20)
+    )
+    open_positions = pos_res.scalars().all()
+    recent_trades = trd_res.scalars().all()
+    return {
+        "activeMode": cfg.active_mode,
+        "autoTradingEnabled": cfg.auto_trading_enabled,
+        "lastTickAt": cfg.last_tick_at.isoformat() if cfg.last_tick_at else None,
+        "lastTickSummary": cfg.last_tick_summary,
+        "smartApiConnected": smartapi_client.session.connected,
+        "openPositions": [
+            {
+                "id": p.id,
+                "env": p.execution_env,
+                "symbol": p.symbol,
+                "underlying": p.underlying,
+                "strategyName": p.strategy_name,
+                "side": p.side,
+                "quantity": p.quantity,
+                "entryPremium": p.entry_premium,
+                "currentPremium": p.current_premium,
+                "stopLossPrice": p.stop_loss_price,
+                "targetPrice": p.target_price,
+                "unrealizedPnlInr": p.unrealized_pnl_inr,
+                "trailingSlActive": p.trailing_sl_active,
+                "openedAt": p.opened_at.isoformat(),
+            }
+            for p in open_positions
+        ],
+        "recentTrades": [
+            {
+                "id": t.id,
+                "env": t.execution_env,
+                "symbol": t.symbol,
+                "strategyName": t.strategy_name,
+                "entryPrice": t.entry_price,
+                "exitPrice": t.exit_price,
+                "quantity": t.quantity,
+                "netPnlInr": t.net_pnl_inr,
+                "exitReason": t.exit_reason,
+                "closedAt": t.closed_at.isoformat(),
+            }
+            for t in recent_trades
+        ],
+    }
+
+
+@router.put("/scheduler/mode")
+async def update_scheduler_mode(
+    body: SchedulerModeUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    cfg = await get_or_create_scheduler_config(db)
+    cfg.active_mode = body.active_mode
+    cfg.auto_trading_enabled = body.auto_trading_enabled
+    db.add(
+        AuditLog(
+            actor="USER",
+            action="SCHEDULER_MODE_UPDATED",
+            detail=f"Trading-day scheduler set to mode={body.active_mode}, auto_trading={body.auto_trading_enabled}.",
+            severity="INFO",
+        )
+    )
+    await db.commit()
+    await db.refresh(cfg)
+    return {
+        "activeMode": cfg.active_mode,
+        "autoTradingEnabled": cfg.auto_trading_enabled,
+        "lastTickSummary": cfg.last_tick_summary,
+    }
+
+
+@router.post("/scheduler/tick")
+async def trigger_scheduler_tick(
+    mode: Optional[Literal["DEMO", "PAPER", "LIVE"]] = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await run_trading_day_tick(db, override_mode=mode)

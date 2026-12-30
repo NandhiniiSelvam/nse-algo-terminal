@@ -266,6 +266,52 @@ export const backendApi = {
       method: 'POST',
       body: JSON.stringify({ execution_mode, current_hhmm: '15:15' }),
     }),
+  getSchedulerStatus: () =>
+    request<{
+      activeMode: 'DEMO' | 'PAPER' | 'LIVE';
+      autoTradingEnabled: boolean;
+      lastTickAt: string | null;
+      lastTickSummary: string;
+      smartApiConnected: boolean;
+      openPositions: {
+        id: string;
+        env: 'DEMO' | 'PAPER' | 'LIVE';
+        symbol: string;
+        underlying: string;
+        strategyName: string;
+        side: string;
+        quantity: number;
+        entryPremium: number;
+        currentPremium: number;
+        stopLossPrice: number;
+        targetPrice: number;
+        unrealizedPnlInr: number;
+        trailingSlActive: boolean;
+        openedAt: string;
+      }[];
+      recentTrades: {
+        id: string;
+        env: 'DEMO' | 'PAPER' | 'LIVE';
+        symbol: string;
+        strategyName: string;
+        entryPrice: number;
+        exitPrice: number;
+        quantity: number;
+        netPnlInr: number;
+        exitReason: string;
+        closedAt: string;
+      }[];
+    }>('/autotrade/scheduler/status'),
+  setSchedulerMode: (active_mode: 'DEMO' | 'PAPER' | 'LIVE', auto_trading_enabled = true) =>
+    request<{ activeMode: string; autoTradingEnabled: boolean; lastTickSummary: string }>(
+      '/autotrade/scheduler/mode',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ active_mode, auto_trading_enabled }),
+      }
+    ),
+  triggerSchedulerTick: (mode?: 'DEMO' | 'PAPER' | 'LIVE') =>
+    request<unknown>(`/autotrade/scheduler/tick${mode ? `?mode=${mode}` : ''}`, { method: 'POST' }),
   getMarketCandles: (symbol: string, interval: '1m' | '5m' | '15m' | '1h' | '1d' = '15m', rangeWindow = '5d') =>
     request<RealNseCandlesResponse>(
       `/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`

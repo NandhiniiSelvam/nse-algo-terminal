@@ -194,14 +194,17 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return;
     }
     setEnvironment(target);
+    if (isBackendConfigured()) {
+      backendApi.setSchedulerMode(target, true).catch(() => {});
+    }
     pushNotification({
       severity: 'INFO',
       category: 'STRATEGY_STATE',
       title: `Switched to ${target} Environment`,
       message:
         target === 'PAPER'
-          ? 'Paper ledger isolated. Live broker orders disabled.'
-          : 'Demo mode active with clearly marked sample dataset.',
+          ? 'Paper ledger isolated. Trading-day scheduler synced to PAPER mode.'
+          : 'Demo mode active. Trading-day scheduler synced to DEMO mode.',
     });
     appendAudit('USER', 'ENV_SWITCH', `Execution environment switched to ${target}`);
   };
@@ -210,12 +213,15 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (totpCode.trim().length < 6) return;
     setEnvironment('LIVE');
     setConfirmLiveTradingModal(false);
+    if (isBackendConfigured()) {
+      backendApi.setSchedulerMode('LIVE', true).catch(() => {});
+    }
     pushNotification({
       severity: 'WARNING',
       category: 'API_STATUS',
-      title: 'LIVE Mode Armed (Awaiting Phase 3 Broker Link)',
+      title: 'LIVE Mode Armed',
       message:
-        'Live UI confirmation recorded with 2FA code. Actual broker order routing activates once Phase 3 Angel One SmartAPI backend is connected.',
+        'Live 2FA confirmation granted. Trading-day scheduler synced to LIVE mode (places Angel One orders when SmartAPI session is connected).',
     });
     appendAudit('USER', 'LIVE_MODE_CONFIRMED', 'Explicit 2FA confirmation granted for LIVE environment', 'WARN');
   };

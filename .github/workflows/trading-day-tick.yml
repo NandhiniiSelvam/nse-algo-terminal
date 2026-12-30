@@ -1,0 +1,21 @@
+name: Trading-Day Autonomous Bot Tick
+
+on:
+  schedule:
+    # Mon-Fri 09:30 to 15:45 IST (04:00 to 10:15 UTC) every 5 minutes
+    - cron: "*/5 4-10 * * 1-5"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Backend Trading-Day Scan
+        env:
+          API_BASE: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          if [ -z "$API_BASE" ]; then
+            echo "VITE_API_BASE_URL variable not configured; skipping remote tick."
+            exit 0
+          fi
+          curl -fsS -X POST "${API_BASE%/}/autotrade/scheduler/tick" -H "Content-Type: application/json"
