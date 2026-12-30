@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  CandlestickChart,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Pencil,
   Play,
@@ -13,14 +14,13 @@ import {
   Wallet,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
-import { RiskMeter } from '../components/common/RiskMeter';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { DEMO_NIFTY_CANDLES } from '../data/demoData';
 import { AutotradeResult, backendApi, isBackendConfigured } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
 
-const SCENARIO_VWAP: SimCandle[] = [
+const SAMPLE_VWAP_SCAN: SimCandle[] = [
   { timestamp: '2026-12-14 09:15', open: 24310, high: 24332, low: 24298, close: 24325, volume: 100000 },
   { timestamp: '2026-12-14 09:30', open: 24325, high: 24348, low: 24318, close: 24342, volume: 110000 },
   { timestamp: '2026-12-14 09:45', open: 24342, high: 24365, low: 24335, close: 24358, volume: 120000 },
@@ -29,37 +29,28 @@ const SCENARIO_VWAP: SimCandle[] = [
   { timestamp: '2026-12-14 10:30', open: 24355, high: 24388, low: 24350, close: 24382, volume: 180000 },
 ];
 
-const SCENARIO_1H_BREAKOUT: SimCandle[] = [
-  { timestamp: '2026-12-14 09:15', open: 80320, high: 80380, low: 80290, close: 80360, volume: 100000 },
-  { timestamp: '2026-12-14 09:30', open: 80360, high: 80410, low: 80340, close: 80395, volume: 100000 },
-  { timestamp: '2026-12-14 10:00', open: 80395, high: 80430, low: 80380, close: 80415, volume: 100000 },
-  { timestamp: '2026-12-14 10:30', open: 80415, high: 80465, low: 80405, close: 80450, volume: 110000 },
-  { timestamp: '2026-12-14 12:00', open: 80450, high: 80510, low: 80440, close: 80495, volume: 120000 },
-];
-
-const SCENARIO_NO_TRADE: SimCandle[] = [
-  { timestamp: '2026-12-14 09:15', open: 24310, high: 24395, low: 24290, close: 24330, volume: 100000 },
-  { timestamp: '2026-12-14 10:00', open: 24330, high: 24385, low: 24305, close: 24340, volume: 100000 },
-  { timestamp: '2026-12-14 12:00', open: 24340, high: 24375, low: 24320, close: 24348, volume: 90000 },
-];
-
 export const DashboardPage: React.FC = () => {
   const { savedCapitalInr, saveCapital, riskState, positions, environment, closePosition } = usePlatform();
 
   const [editingCapital, setEditingCapital] = useState(false);
   const [capitalInput, setCapitalInput] = useState(String(savedCapitalInr));
-  const [chartSymbol, setChartSymbol] = useState('NIFTY 50');
+  const [chartSymbol, setChartSymbol] = useState<'NIFTY 50' | 'SENSEX'>('NIFTY 50');
   const [chartInterval, setChartInterval] = useState<'5m' | '15m' | '1h'>('5m');
-  const [liveCandles, setLiveCandles] = useState<CandlePoint[]>(DEMO_NIFTY_CANDLES);
-  const [feedLabel, setFeedLabel] = useState<string>('DEMO SAMPLE (Connect Backend for Live NSE)');
+  const [liveCandles, setLiveCandles] = useState<CandlePoint[]>(() =>
+    isBackendConfigured() ? [] : DEMO_NIFTY_CANDLES
+  );
+  const [feedLabel, setFeedLabel] = useState<string>(
+    isBackendConfigured() ? 'Connecting...' : 'Sample Data'
+  );
   const [livePriceInfo, setLivePriceInfo] = useState<{ price: number; changePct: number } | null>(null);
   const [loadingMarket, setLoadingMarket] = useState(false);
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
 
   const [engineResult, setEngineResult] = useState<AutotradeResult | null>(() =>
     runClientAutotradeEngine({
       symbol: 'NIFTY 50',
       savedCapital: savedCapitalInr,
-      candles: SCENARIO_VWAP,
+      candles: SAMPLE_VWAP_SCAN,
       dailyTurnoverCr: 1840,
       majorNewsEvent: false,
       mode: environment,
@@ -68,7 +59,8 @@ export const DashboardPage: React.FC = () => {
 
   const loadRealNseChart = async (sym = chartSymbol, tf = chartInterval) => {
     if (!isBackendConfigured()) {
-      setFeedLabel('DEMO SAMPLE (Set Backend URL in Angel One Setup for Real NSE)');
+      setFeedLabel('Sample Data');
+      setLiveCandles(DEMO_NIFTY_CANDLES);
       return;
     }
     setLoadingMarket(true);
@@ -76,14 +68,10 @@ export const DashboardPage: React.FC = () => {
       const data = await backendApi.getMarketCandles(sym, tf, '5d');
       setLiveCandles(data.candles);
       setLivePriceInfo({ price: data.latestPrice, changePct: data.changePct });
-      setFeedLabel(
-        data.source === 'ANGELONE_SMARTAPI'
-          ? 'ANGEL ONE REAL-TIME NSE FEED'
-          : 'REAL NSE MARKET FEED (Public OHLCV)'
-      );
+      setFeedLabel(data.source === 'ANGELONE_SMARTAPI' ? 'Angel One Live' : 'Live NSE/BSE');
     } catch {
-      setFeedLabel('DEMO SAMPLE (Start Backend for Real NSE Data)');
-      setLiveCandles(DEMO_NIFTY_CANDLES);
+      setFeedLabel('Sample Data (Backend Offline)');
+      setLiveCandles((prev) => (prev.length > 0 ? prev : DEMO_NIFTY_CANDLES));
       setLivePriceInfo(null);
     } finally {
       setLoadingMarket(false);
@@ -95,7 +83,7 @@ export const DashboardPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const runOnRealNseData = async () => {
+  const checkMarketNow = async () => {
     setLoadingMarket(true);
     try {
       const res = await backendApi.runAutotradeOnRealNse(
@@ -105,8 +93,16 @@ export const DashboardPage: React.FC = () => {
       );
       setEngineResult(res.autotradeResult);
     } catch {
-      // Fallback gracefully if backend offline
-      executeScenario('VWAP');
+      setEngineResult(
+        runClientAutotradeEngine({
+          symbol: chartSymbol,
+          savedCapital: savedCapitalInr,
+          candles: SAMPLE_VWAP_SCAN,
+          dailyTurnoverCr: 1840,
+          majorNewsEvent: false,
+          mode: environment,
+        })
+      );
     } finally {
       setLoadingMarket(false);
     }
@@ -117,6 +113,7 @@ export const DashboardPage: React.FC = () => {
   const charges = environment === 'DEMO' ? riskState.estimatedChargesInr : 0;
   const netPnl = realized + unrealized - charges;
   const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+  const dailyBudgetRemaining = Math.max(0, riskState.dailyMaxLossInr + Math.min(0, netPnl));
 
   const handleSaveCapital = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,258 +121,197 @@ export const DashboardPage: React.FC = () => {
     if (val > 0) {
       await saveCapital(val);
       setEditingCapital(false);
-      // Re-run current view with updated capital
-      setEngineResult(
-        runClientAutotradeEngine({
-          symbol: chartSymbol,
-          savedCapital: val,
-          candles: SCENARIO_VWAP,
-          dailyTurnoverCr: 1840,
-          majorNewsEvent: false,
-          mode: environment,
-        })
-      );
+      await checkMarketNow();
     }
-  };
-
-  const executeScenario = async (scenario: 'VWAP' | 'BREAKOUT' | 'NONE') => {
-    const candles =
-      scenario === 'VWAP' ? SCENARIO_VWAP : scenario === 'BREAKOUT' ? SCENARIO_1H_BREAKOUT : SCENARIO_NO_TRADE;
-    const symbol = scenario === 'BREAKOUT' ? 'SENSEX' : 'NIFTY 50';
-    const majorNewsEvent = scenario === 'NONE';
-
-    if (isBackendConfigured() && environment !== 'DEMO') {
-      try {
-        const res = await backendApi.runAutotrade({
-          symbol,
-          candles,
-          daily_turnover_inr: 1_840_000_000,
-          major_news_event: majorNewsEvent,
-          execution_mode: environment,
-        });
-        setEngineResult(res);
-        return;
-      } catch {
-        // Fallback to local engine if backend unreachable
-      }
-    }
-
-    setEngineResult(
-      runClientAutotradeEngine({
-        symbol,
-        savedCapital: savedCapitalInr,
-        candles,
-        dailyTurnoverCr: 1840,
-        majorNewsEvent,
-        mode: environment,
-      })
-    );
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
-      {/* Header */}
+    <div className="mx-auto max-w-6xl space-y-6">
+      {/* Clean Page Title */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-100">Autotrading Overview</h1>
-          <p className="mt-0.5 text-sm text-slate-400">
-            Primary: <strong className="text-cyan-300">VWAP Pullback</strong> → Automatic Failover:{' '}
-            <strong className="text-slate-200">1-Hour Breakout</strong> · Always uses your latest saved capital.
+          <h1 className="text-2xl font-bold tracking-tight text-slate-100">Home Overview</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Automated trading for <strong className="text-slate-200">NIFTY 50</strong> &amp;{' '}
+            <strong className="text-slate-200">SENSEX</strong>. Primary strategy checks VWAP Pullback, with 1-Hour
+            Breakout as backup.
           </p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Link
-            to="/terminal"
-            className="flex items-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500"
-          >
-            <CandlestickChart className="h-4 w-4" /> Open Trade Terminal
-          </Link>
-          <Link
-            to="/marketplace"
-            className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#0f1523] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-slate-600"
-          >
-            View Strategy Rules
-          </Link>
-        </div>
+        <Link
+          to="/terminal"
+          className="rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500"
+        >
+          Open Live Trading →
+        </Link>
       </div>
 
-      {/* 4 Spacious Hero Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {/* Editable Saved Capital Card */}
-        <div className="rounded-xl border border-cyan-500/30 bg-[#0f1523] p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Saved Trading Capital</span>
+      {/* 3 Simple Top Summary Cards */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {/* Card 1: Capital */}
+        <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-400">My Trading Capital</span>
             <button
               onClick={() => {
                 setCapitalInput(String(savedCapitalInr));
                 setEditingCapital((v) => !v);
               }}
-              className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-cyan-400 hover:bg-cyan-500/10"
+              className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-cyan-400 hover:bg-cyan-500/10"
             >
               <Pencil className="h-3 w-3" /> Edit
             </button>
           </div>
 
           {editingCapital ? (
-            <form onSubmit={handleSaveCapital} className="mt-2 flex items-center gap-2">
+            <form onSubmit={handleSaveCapital} className="mt-3 flex items-center gap-2">
               <input
                 type="number"
                 min={1000}
                 step={500}
                 value={capitalInput}
                 onChange={(e) => setCapitalInput(e.target.value)}
-                className="w-full rounded-md border border-cyan-500/50 bg-[#090d16] px-2.5 py-1.5 font-mono text-sm text-slate-100 focus:outline-none"
+                className="w-full rounded-lg border border-cyan-500/50 bg-[#090d16] px-3 py-1.5 font-mono text-sm text-slate-100 focus:outline-none"
               />
               <button
                 type="submit"
-                className="flex items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
+                className="flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
               >
                 <Save className="h-3.5 w-3.5" /> Save
               </button>
             </form>
           ) : (
-            <div className="mt-2 flex items-center gap-2 font-mono text-2xl font-bold text-slate-100">
+            <div className="mt-3 flex items-center gap-2.5 font-mono text-2xl font-bold text-slate-100">
               <Wallet className="h-5 w-5 text-cyan-400" />
               <span>₹{savedCapitalInr.toLocaleString('en-IN')}</span>
             </div>
           )}
-          <div className="mt-1.5 text-xs text-slate-400">
-            1% Risk Per Trade: <strong className="font-mono text-cyan-300">₹{onePctRisk.toLocaleString('en-IN')}</strong>
-          </div>
+          <p className="mt-2 text-xs text-slate-400">
+            Max risk per trade (1%): <strong className="text-slate-200">₹{onePctRisk.toLocaleString('en-IN')}</strong>
+          </p>
         </div>
 
-        <div className="rounded-xl border border-slate-800/90 bg-[#0f1523] p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Today&apos;s Net Profit / Loss</span>
+        {/* Card 2: Today's P&L */}
+        <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-400">Today&apos;s Profit / Loss</span>
             <TrendingUp className="h-4 w-4 text-emerald-400" />
           </div>
           <div
-            className={`mt-2 font-mono text-2xl font-bold ${netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+            className={`mt-3 font-mono text-2xl font-bold ${netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
           >
             {netPnl >= 0 ? '+' : ''}₹{netPnl.toFixed(0)}
           </div>
-          <div className="mt-1.5 text-xs text-slate-400">
-            Realized: ₹{realized.toFixed(0)} · Open: ₹{unrealized.toFixed(0)} · Fees: ₹{charges}
-          </div>
+          <p className="mt-2 text-xs text-slate-400">
+            Realized: ₹{realized.toFixed(0)} · Open: ₹{unrealized.toFixed(0)} · Est. Fees: ₹{charges}
+          </p>
         </div>
 
-        <div className="rounded-xl border border-slate-800/90 bg-[#0f1523] p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Failover Engine Status</span>
+        {/* Card 3: Daily Safety Guard */}
+        <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-400">Daily Safety Limit</span>
             <StatusBadge
-              label={engineResult?.strategy_used ?? 'READY'}
-              variant={engineResult?.trade_valid ? 'emerald' : 'amber'}
+              label={riskState.emergencyShutdownActive ? 'Paused' : 'Protected'}
+              variant={riskState.emergencyShutdownActive ? 'rose' : 'emerald'}
             />
           </div>
-          <div className="mt-2 text-lg font-bold text-slate-100">
-            {engineResult?.trade_valid ? `${engineResult.direction} ${engineResult.quantity} Qty` : 'No valid trade today'}
+          <div className="mt-3 flex items-center gap-2 font-mono text-2xl font-bold text-slate-100">
+            <ShieldCheck className="h-5 w-5 text-emerald-400" />
+            <span>₹{dailyBudgetRemaining.toFixed(0)} left</span>
           </div>
-          <div className="mt-1.5 text-xs text-slate-400">
-            Failover Triggered: {engineResult?.failover_triggered ? 'Yes (Strategy 2)' : 'No (Primary)'}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800/90 bg-[#0f1523] p-5">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Angel One API & Square-Off</span>
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          </div>
-          <div className="mt-2 text-lg font-bold text-slate-100">3:15 PM Auto Exit</div>
-          <div className="mt-1.5 text-xs text-slate-400">
-            Dynamic SL/Target (VWAP) · Fixed 15/30 (Breakout)
-          </div>
+          <p className="mt-2 text-xs text-slate-400">
+            Max loss cap: ₹{riskState.dailyMaxLossInr}/day · Auto-closes all trades at 3:15 PM
+          </p>
         </div>
       </div>
 
-      {/* Main Content: Autotrader JSON Runner + Chart */}
+      {/* Main Content: Live Chart + Plain-English Bot Summary */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* Left: Live Chart & Active Positions */}
         <div className="space-y-6 xl:col-span-7">
-          {/* NIFTY 50 & SENSEX Only Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0f1523] p-3.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex rounded-lg border border-slate-800 bg-[#090d16] p-1">
-                {(['NIFTY 50', 'SENSEX'] as const).map((sym) => (
-                  <button
-                    key={sym}
-                    onClick={() => {
-                      setChartSymbol(sym);
-                      loadRealNseChart(sym, chartInterval);
-                    }}
-                    className={`rounded-md px-3 py-1 font-bold transition ${
-                      chartSymbol === sym ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {sym === 'NIFTY 50' ? 'NIFTY 50 (NSE)' : 'SENSEX (BSE)'}
-                  </button>
-                ))}
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <div className="flex rounded-lg border border-slate-800 bg-[#090d16] p-1">
+                  {(['NIFTY 50', 'SENSEX'] as const).map((sym) => (
+                    <button
+                      key={sym}
+                      onClick={() => {
+                        setChartSymbol(sym);
+                        loadRealNseChart(sym, chartInterval);
+                      }}
+                      className={`rounded-md px-3 py-1 font-semibold transition ${
+                        chartSymbol === sym ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  value={chartInterval}
+                  onChange={(e) => {
+                    const tf = e.target.value as '5m' | '15m' | '1h';
+                    setChartInterval(tf);
+                    loadRealNseChart(chartSymbol, tf);
+                  }}
+                  className="rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 font-mono text-slate-200"
+                >
+                  <option value="5m">5 min</option>
+                  <option value="15m">15 min</option>
+                  <option value="1h">1 hour</option>
+                </select>
+                <button
+                  onClick={() => loadRealNseChart(chartSymbol, chartInterval)}
+                  disabled={loadingMarket}
+                  className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 text-slate-300 hover:text-white"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingMarket ? 'animate-spin' : ''}`} />
+                </button>
               </div>
-              <select
-                value={chartInterval}
-                onChange={(e) => {
-                  const tf = e.target.value as '5m' | '15m' | '1h';
-                  setChartInterval(tf);
-                  loadRealNseChart(chartSymbol, tf);
-                }}
-                className="rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-1.5 font-mono text-slate-100"
-              >
-                <option value="5m">5m</option>
-                <option value="15m">15m</option>
-                <option value="1h">1h</option>
-              </select>
-              <button
-                onClick={() => loadRealNseChart(chartSymbol, chartInterval)}
-                disabled={loadingMarket}
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingMarket ? 'animate-spin' : ''}`} /> Refresh
-              </button>
+
+              <div className="flex items-center gap-2 font-mono">
+                {livePriceInfo && (
+                  <span className={livePriceInfo.changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                    ₹{livePriceInfo.price.toLocaleString('en-IN')} ({livePriceInfo.changePct >= 0 ? '+' : ''}
+                    {livePriceInfo.changePct}%)
+                  </span>
+                )}
+                <StatusBadge label={feedLabel} variant={feedLabel.includes('Live') ? 'emerald' : 'amber'} />
+              </div>
             </div>
-            <div className="flex items-center gap-2 font-mono">
-              {livePriceInfo && (
-                <span className={livePriceInfo.changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                  ₹{livePriceInfo.price.toLocaleString('en-IN')} ({livePriceInfo.changePct >= 0 ? '+' : ''}
-                  {livePriceInfo.changePct}%)
-                </span>
-              )}
-              <StatusBadge
-                label={feedLabel}
-                variant={feedLabel.includes('REAL') ? 'emerald' : 'amber'}
-              />
-            </div>
+
+            <PriceChart
+              candles={liveCandles}
+              height={320}
+              resetViewKey={`${chartSymbol}-${chartInterval}`}
+              title={`${chartSymbol} (${chartInterval})`}
+            />
           </div>
 
-          <PriceChart
-            candles={liveCandles}
-            height={300}
-            resetViewKey={`${chartSymbol}-${chartInterval}`}
-            title={`${chartSymbol} (${chartInterval}) — ${feedLabel}`}
-          />
-
           {/* Open Positions */}
-          <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-5">
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">Open Positions ({positions.length})</h2>
+              <h2 className="text-sm font-semibold text-slate-100">Open Trades ({positions.length})</h2>
               <Link to="/positions" className="text-xs text-cyan-400 hover:underline">
-                View All & Orders →
+                View All →
               </Link>
             </div>
             {positions.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-800 py-6 text-center text-xs text-slate-400">
-                No open positions right now.
+              <div className="rounded-xl border border-dashed border-slate-800 py-6 text-center text-xs text-slate-400">
+                No open trades right now.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-800 text-[11px] uppercase text-slate-400">
+                  <thead className="border-b border-slate-800 text-[11px] text-slate-400">
                     <tr>
-                      <th className="py-2 pr-3">Stock</th>
+                      <th className="py-2 pr-3">Market</th>
                       <th className="py-2 pr-3">Strategy</th>
-                      <th className="py-2 pr-3">Qty</th>
                       <th className="py-2 pr-3">Entry</th>
                       <th className="py-2 pr-3">SL / Target</th>
-                      <th className="py-2 pr-3">P&L</th>
-                      <th className="py-2 text-right">Exit</th>
+                      <th className="py-2 pr-3">P&amp;L</th>
+                      <th className="py-2 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70 font-mono">
@@ -383,7 +319,6 @@ export const DashboardPage: React.FC = () => {
                       <tr key={pos.id}>
                         <td className="py-2.5 pr-3 font-semibold text-slate-100">{pos.symbol}</td>
                         <td className="py-2.5 pr-3 font-sans text-slate-300">{pos.strategyName}</td>
-                        <td className="py-2.5 pr-3">{pos.quantity}</td>
                         <td className="py-2.5 pr-3">₹{pos.entryPremium.toFixed(2)}</td>
                         <td className="py-2.5 pr-3">
                           <span className="text-rose-400">₹{pos.stopLossPrice}</span> /{' '}
@@ -399,9 +334,9 @@ export const DashboardPage: React.FC = () => {
                         <td className="py-2.5 text-right">
                           <button
                             onClick={() => closePosition(pos.id)}
-                            className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 font-sans text-xs text-rose-300 hover:bg-rose-500/20"
+                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 font-sans text-xs text-rose-300 hover:bg-rose-500/20"
                           >
-                            Square Off
+                            Close
                           </button>
                         </td>
                       </tr>
@@ -413,69 +348,109 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Column: Live Autotrading Engine & JSON Output */}
-        <div className="space-y-6 xl:col-span-5">
-          <div className="rounded-xl border border-slate-800 bg-[#0f1523] p-5">
-            <div className="flex items-center justify-between">
+        {/* Right: Plain-English Bot Decision Card */}
+        <div className="space-y-5 xl:col-span-5">
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Cpu className="h-4 w-4 text-cyan-400" />
-                <h2 className="text-sm font-semibold text-slate-100">Autotrading Engine Decision (JSON)</h2>
+                <h2 className="text-sm font-semibold text-slate-100">Auto-Trader Status</h2>
               </div>
+              <StatusBadge
+                label={engineResult?.trade_valid ? 'Signal Found' : 'Waiting'}
+                variant={engineResult?.trade_valid ? 'emerald' : 'amber'}
+              />
             </div>
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                onClick={runOnRealNseData}
-                disabled={loadingMarket}
-                className="flex items-center gap-1 rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
-              >
-                <Play className="h-3 w-3" /> Run on Real NSE ({chartSymbol})
-              </button>
-              <button
-                onClick={() => executeScenario('VWAP')}
-                className="flex items-center gap-1 rounded-md bg-emerald-600/90 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-              >
-                <Play className="h-3 w-3" /> Test Strategy 1 (VWAP)
-              </button>
-              <button
-                onClick={() => executeScenario('BREAKOUT')}
-                className="flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25"
-              >
-                Test Failover → 1-Hr Breakout
-              </button>
-              <button
-                onClick={() => executeScenario('NONE')}
-                className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
-              >
-                Test No Valid Trade
-              </button>
-            </div>
+            {engineResult?.trade_valid ? (
+              <div className="mt-4 space-y-3">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-100">
+                  <div className="font-semibold">
+                    {engineResult.strategy_used} — {engineResult.direction === 'BUY' ? 'Buy (Long)' : 'Sell (Short)'}{' '}
+                    Setup Ready
+                  </div>
+                  <div className="mt-1 text-emerald-200/80">
+                    {engineResult.failover_triggered
+                      ? 'Primary VWAP strategy did not trigger, so Backup Strategy 2 (1-Hour Breakout) took over.'
+                      : 'Primary Strategy 1 (VWAP Pullback) confirmed all safety checks.'}
+                  </div>
+                </div>
 
-            {engineResult && (
-              <pre className="mt-3 max-h-72 overflow-auto rounded-lg border border-slate-800 bg-[#090d16] p-3 font-mono text-[11px] leading-relaxed text-cyan-200">
-                {JSON.stringify(engineResult, null, 2)}
-              </pre>
+                <div className="grid grid-cols-2 gap-2.5 font-mono text-xs">
+                  <div className="rounded-xl border border-slate-800 bg-[#090d16] p-3">
+                    <div className="text-[11px] text-slate-400">Entry Price</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-100">₹{engineResult.entry_price}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-[#090d16] p-3">
+                    <div className="text-[11px] text-slate-400">Quantity</div>
+                    <div className="mt-0.5 text-sm font-bold text-slate-100">{engineResult.quantity}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-[#090d16] p-3">
+                    <div className="text-[11px] text-slate-400">Stop-Loss</div>
+                    <div className="mt-0.5 text-sm font-bold text-rose-400">₹{engineResult.stop_loss}</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-[#090d16] p-3">
+                    <div className="text-[11px] text-slate-400">Target</div>
+                    <div className="mt-0.5 text-sm font-bold text-emerald-400">₹{engineResult.target}</div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 rounded-xl border border-slate-800 bg-[#090d16] p-4 text-xs text-slate-300">
+                <div className="font-semibold text-slate-100">No trade yet for {chartSymbol}</div>
+                <p className="mt-1 leading-relaxed text-slate-400">
+                  Both strategies checked the latest candles and stayed out because market conditions did not meet the
+                  safety rules. Your capital remains safe.
+                </p>
+              </div>
             )}
 
-            <div className="mt-4 space-y-2 border-t border-slate-800 pt-3 text-xs text-slate-300">
+            <button
+              onClick={checkMarketNow}
+              disabled={loadingMarket}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {loadingMarket ? 'Checking Live Market...' : `Check ${chartSymbol} Market Now`}
+            </button>
+
+            {/* Simple Rule Summary */}
+            <div className="mt-4 space-y-2 border-t border-slate-800/80 pt-4 text-xs text-slate-400">
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 <span>
-                  <strong>Strategy 1 (9:45–11:30 AM):</strong> 1% risk, VWAP pullback + volume &gt; 20-avg, ≥ ₹50 Cr
-                  turnover, 1:2.5 target.
+                  <strong className="text-slate-200">Step 1 — VWAP Pullback (9:45–11:30 AM):</strong> Enters on clean
+                  VWAP trend retests with auto-trailing stop-loss and 2.5× target.
                 </span>
               </div>
               <div className="flex items-start gap-2">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
                 <span>
-                  <strong>Strategy 2 Failover:</strong> 9:15–10:15 1-Hr High/Low + EMA5/12 + RSI 14, Fixed 15pt SL /
-                  30pt Target.
+                  <strong className="text-slate-200">Step 2 — 1-Hour Breakout Backup:</strong> Activates if Step 1 skips,
+                  using 15 pt stop-loss and 30 pt target.
                 </span>
               </div>
             </div>
-          </div>
 
-          <RiskMeter riskState={riskState} compact />
+            {/* Optional Technical JSON Drawer (Hidden by Default) */}
+            {engineResult && (
+              <div className="mt-4 border-t border-slate-800/80 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowTechnicalDetails((v) => !v)}
+                  className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 hover:text-slate-200"
+                >
+                  {showTechnicalDetails ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  Technical Details (Developer View)
+                </button>
+                {showTechnicalDetails && (
+                  <pre className="mt-2 max-h-56 overflow-auto rounded-xl border border-slate-800 bg-[#090d16] p-3 font-mono text-[11px] text-cyan-200">
+                    {JSON.stringify(engineResult, null, 2)}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
