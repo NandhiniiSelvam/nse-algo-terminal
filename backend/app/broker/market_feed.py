@@ -28,6 +28,8 @@ ANGEL_INTERVAL_MAP = {
     "1d": "ONE_DAY",
 }
 
+_RANGE_DAYS_MAP = {"1d": 1, "5d": 5, "1mo": 30, "3mo": 90}
+
 
 def normalize_candles_from_yahoo(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     result_list = (payload.get("chart") or {}).get("result") or []
@@ -102,7 +104,8 @@ async def fetch_real_nse_candles(
     if smartapi_client.session.connected and angel_api_key:
         ist = timezone(timedelta(hours=5, minutes=30))
         now_ist = datetime.now(ist)
-        from_ist = now_ist - timedelta(days=5)
+        lookback_days = _RANGE_DAYS_MAP.get(range_window, 5)
+        from_ist = now_ist - timedelta(days=lookback_days)
         raw_rows = await smartapi_client.fetch_historical_candles(
             api_key=angel_api_key,
             exchange=meta["exchange"],

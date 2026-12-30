@@ -87,3 +87,27 @@ async def test_market_symbols_and_nifty_sensex_option_chains():
         assert s_chain.status_code == 200
         sd = s_chain.json()
         assert sd["exchange"] == "BFO" and sd["lotSize"] == 20 and len(sd["rows"]) == 11
+
+
+@pytest.mark.asyncio
+async def test_smartapi_fetch_respects_one_month_range_window(monkeypatch):
+    from datetime import datetime
+    from app.broker.market_feed import fetch_real_nse_candles
+    from app.broker.smartapi_client import smartapi_client
+
+    captured = {}
+
+    async def mock_fetch_hist(**kwargs):
+        captured.update(kwargs)
+        return [["2026-12-01T09:15:00+05:30", 80000.0, 80100.0, 79950.0, 80050.0, 1000]]
+
+    smartapi_client.session.connected = True
+    monkeypatch.setattr(smartapi_client, "fetch_historical_candles", mock_fetch_hist)
+    try:
+        res = await fetch_real_nse_candles(symbol="SENSEX", interval="15m", range_window="1mo", angel_api_key="k")
+        assert res["source"] == "ANGELONE_SMARTAPI"
+        from_dt = datetime.strptime(captured["fromdate"], "%Y-%m-%d %H:%M")
+        to_dt = datetime.strptime(captured["todate"], "%Y-%m-%d %H:%M")
+        assert (to_dt - from_dt).days >= 29
+    finally:
+        smartapi_client.session.connected = False
