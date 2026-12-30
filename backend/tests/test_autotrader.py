@@ -317,3 +317,156 @@ async def test_fetch_broker_balance_syncs_capital(monkeypatch):
         # Reset mock session state
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None
+
+
+@pytest.mark.asyncio
+async def test_live_option_contract_resolver_and_orderbook_verification(monkeypatch):
+    from datetime import date, datetime, timedelta, timezone
+    from app.broker.scrip_master import scrip_master
+    from app.broker.smartapi_client import smartapi_client
+    from app.db.session import get_session_factory
+    from app.workers.autotrade_scheduler import run_trading_day_tick
+
+    # Seed sample Angel One OpenAPIScripMaster records (including *100 strike scaling)
+    scrip_master.load_records(
+        [
+            {
+                "exch_seg": "NFO",
+                "name": "NIFTY",
+                "instrumenttype": "OPTIDX",
+                "symbol": "NIFTY17DEC261000CE",
+                "token": "41001",
+                "strike": "100000.000000",  # 1000.0 scaled by 100
+                "expiry": "17DEC2026",
+                "lotsize": "75",
+            },
+            {
+                "exch_seg": "NFO",
+                "name": "NIFTY",
+                "instrumenttype": "OPTIDX",
+                "symbol": "NIFTY17DEC261000PE",
+                "token": "41002",
+                "strike": "100000.000000",
+                "expiry": "17DEC2026",
+                "lotsize": "75",
+            },
+            {
+                "exch_seg": "BFO",
+                "name": "SENSEX",
+                "instrumenttype": "OPTIDX",
+                "symbol": "SENSEX18DEC261000CE",
+                "token": "51001",
+                "strike": "1000.0",
+                "expiry": "18DEC2026",
+                "lotsize": "20",
+            },
+        ],
+        source="TEST_MASTER",
+    )
+
+    resolved_ce = scrip_master.resolve_atm_option_contract(
+        underlying="NIFTY 50",
+        spot_price=1015.0,
+        option_type="CE",
+        today_date=date(2026, 12, 14),
+    )
+    assert resolved_ce is not None
+    assert resolved_ce["symbol"] == "NIFTY17DEC261000CE"
+    assert resolved_ce["exchange"] == "NFO"
+    assert resolved_ce["strike"] == 1000.0
+    assert resolved_ce["lotsize"] == 75
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    weekday_morning = datetime(2026, 12, 14, 10, 30, tzinfo=ist)
+    vwap_bars = _vwap_pullback_candles()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = await _auth_headers(client)
+        await client.put(
+            "/api/v1/settings/broker",
+            json={
+                "client_code": "A12345",
+                "api_key": "test-api-key",
+                "pin": "1234",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+                "static_ipv4": "1.2.3.4",
+                "max_ops": 9,
+            },
+            headers=headers,
+        )
+
+        smartapi_client.session.connected = True
+        smartapi_client.session.jwt_token = "mock-jwt"
+
+        async def mock_fetch_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+            return 85.0  # 75 * 85 = ₹6,375 cost for 1 NIFTY lot
+
+        placed_payloads = []
+
+        async def mock_place_order(api_key: str, payload: dict):
+            placed_payloads.append(payload)
+            return {"status": True, "data": {"orderid": f"ORD-{len(placed_payloads)}"}}
+
+        order_status_mode = {"status": "rejected"}
+
+        async def mock_order_book(api_key: str):
+            return [
+                {
+                    "orderid": "ORD-1",
+                    "status": order_status_mode["status"],
+                    "averageprice": "86.0",
+                    "text": "Insufficient margin" if order_status_mode["status"] == "rejected" else "",
+                }
+            ]
+
+        monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
+        monkeypatch.setattr(smartapi_client, "place_order", mock_place_order)
+        monkeypatch.setattr(smartapi_client, "fetch_order_book", mock_order_book)
+
+        factory = get_session_factory()
+
+        # 1. With ₹10,000 capital (1% = ₹100), NIFTY 75-qty option risk is < ₹2/unit -> safely blocked
+        async with factory() as db:
+            res_small = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+            )
+            assert res_small["openedCount"] == 0
+            assert res_small["markets"]["NIFTY 50"]["status"] == "RISK_TOO_SMALL_FOR_1_LOT"
+
+        # 2. Raise capital to ₹60,000, but broker rejects order in getOrderBook -> must abort cleanly
+        await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 60000.0}, headers=headers)
+        async with factory() as db:
+            res_rej = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+            )
+            assert res_rej["openedCount"] == 0
+            assert res_rej["markets"]["NIFTY 50"]["status"] == "LIVE_ORDER_REJECTED"
+
+        # 3. Broker fills entry in getOrderBook -> buys NFO ATM CE, arms protective SL order, verifies position
+        placed_payloads.clear()
+        order_status_mode["status"] = "complete"
+        async with factory() as db:
+            res_fill = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+            )
+            assert res_fill["openedCount"] == 1
+            assert res_fill["markets"]["NIFTY 50"]["contract"] == "NIFTY17DEC261000CE"
+            assert res_fill["markets"]["NIFTY 50"]["entryPrice"] == 86.0
+            assert len(placed_payloads) == 2
+            assert placed_payloads[0]["exchange"] == "NFO"
+            assert placed_payloads[0]["transactiontype"] == "BUY"
+            assert placed_payloads[1]["variety"] == "STOPLOSS"
+            assert placed_payloads[1]["transactiontype"] == "SELL"
+
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        scrip_master.load_records([], source="UNLOADED")

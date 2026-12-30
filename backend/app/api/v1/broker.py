@@ -79,6 +79,23 @@ async def lookup_option_contracts(underlying: str = "NIFTY", expiry: Optional[st
     return scrip_master.find_option_contracts(underlying=underlying, expiry=expiry)
 
 
+@router.get("/resolve-option")
+async def resolve_atm_option(
+    underlying: str = "NIFTY",
+    spot_price: float = 25000.0,
+    option_type: str = "CE",
+) -> dict:
+    scrip_master.load_from_cache_if_empty()
+    opt = "PE" if option_type.upper() == "PE" else "CE"
+    contract = scrip_master.resolve_atm_option_contract(underlying=underlying, spot_price=spot_price, option_type=opt)
+    if contract is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No {opt} contract found for {underlying}. Refresh OpenAPIScripMaster first.",
+        )
+    return contract
+
+
 @router.post("/ws/subscribe")
 async def subscribe_ws_tokens(body: WsSubscribeRequest, _user: User = Depends(get_current_user)) -> dict:
     try:

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.risk import get_or_create_today_risk
 from app.broker.market_feed import SYMBOL_REGISTRY, fetch_real_nse_candles
+from app.broker.scrip_master import scrip_master
 from app.broker.smartapi_client import smartapi_client
 from app.core.config import get_settings
 from app.core.security import decrypt_secret
@@ -207,22 +208,40 @@ async def run_trading_day_tick(
             vwap_series = compute_vwap_series(intraday_objs)
             latest_vwap = vwap_series[-1] if vwap_series else latest_close
 
-            # 1. Monitor & Auto-Close Open Position for (mode, symbol)
+            # 1. Monitor & Auto-Close Open Position for (mode, underlying)
+            underlying_key = "NIFTY" if symbol == "NIFTY 50" else "SENSEX"
             pos_res = await db.execute(
-                select(Position).where(Position.execution_env == mode, Position.symbol == symbol)
+                select(Position).where(Position.execution_env == mode, Position.underlying == underlying_key)
             )
             open_pos = pos_res.scalar_one_or_none()
 
             if open_pos is not None:
                 is_long = open_pos.side in ("BUY", "LONG")
-                if open_pos.strategy_name == "VWAP Pullback" and latest_vwap > 0:
+                is_option_pos = open_pos.option_type in ("CE", "PE")
+                mark_price = latest_close
+                if is_option_pos and mode == "LIVE" and live_api_key and smartapi_client.session.connected:
+                    opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or "")
+                    opt_exch = str((open_pos.greeks_json or {}).get("exchange") or ("BFO" if underlying_key == "SENSEX" else "NFO"))
+                    if opt_token:
+                        try:
+                            mark_price = await smartapi_client.fetch_ltp(
+                                api_key=live_api_key,
+                                exchange=opt_exch,
+                                tradingsymbol=open_pos.symbol,
+                                symboltoken=opt_token,
+                            )
+                        except Exception as exc:
+                            logger.warning("Option LTP fetch failed for %s: %s", open_pos.symbol, exc)
+                            mark_price = open_pos.current_premium
+
+                if not is_option_pos and open_pos.strategy_name == "VWAP Pullback" and latest_vwap > 0:
                     if is_long:
                         cand_sl = round(latest_vwap * 0.9995, 2)
-                        if open_pos.stop_loss_price < cand_sl < latest_close:
+                        if open_pos.stop_loss_price < cand_sl < mark_price:
                             open_pos.stop_loss_price = cand_sl
                             modify_dynamic_vwap_sl_target(
                                 broker_order_id=open_pos.id,
-                                symbol=symbol,
+                                symbol=open_pos.symbol,
                                 symbol_token=meta["token"],
                                 quantity=open_pos.quantity,
                                 new_sl=cand_sl,
@@ -231,37 +250,65 @@ async def run_trading_day_tick(
                             )
                     else:
                         cand_sl = round(latest_vwap * 1.0005, 2)
-                        if latest_close < cand_sl < open_pos.stop_loss_price:
+                        if mark_price < cand_sl < open_pos.stop_loss_price:
                             open_pos.stop_loss_price = cand_sl
+                elif is_option_pos and open_pos.strategy_name == "VWAP Pullback" and mark_price > open_pos.entry_premium:
+                    # Trail option SL smoothly to lock gains as premium rises
+                    trailed_sl = round(mark_price - max(2.0, open_pos.entry_premium - open_pos.stop_loss_price), 2)
+                    if trailed_sl > open_pos.stop_loss_price:
+                        open_pos.stop_loss_price = trailed_sl
+                        sl_order_id = str((open_pos.greeks_json or {}).get("slOrderId") or "")
+                        opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or "")
+                        opt_exch = str((open_pos.greeks_json or {}).get("exchange") or "NFO")
+                        if mode == "LIVE" and live_api_key and smartapi_client.session.connected and sl_order_id and opt_token:
+                            try:
+                                await smartapi_client.modify_order(
+                                    api_key=live_api_key,
+                                    payload={
+                                        "variety": "STOPLOSS",
+                                        "orderid": sl_order_id,
+                                        "ordertype": "STOPLOSS_LIMIT",
+                                        "producttype": "INTRADAY",
+                                        "duration": "DAY",
+                                        "price": f"{trailed_sl:.2f}",
+                                        "triggerprice": f"{trailed_sl:.2f}",
+                                        "quantity": str(open_pos.quantity),
+                                        "tradingsymbol": open_pos.symbol,
+                                        "symboltoken": opt_token,
+                                        "exchange": opt_exch,
+                                    },
+                                )
+                            except Exception as exc:
+                                logger.warning("Option SL modify failed for %s: %s", open_pos.symbol, exc)
 
                 pnl = round(
-                    ((latest_close - open_pos.entry_premium) if is_long else (open_pos.entry_premium - latest_close))
+                    ((mark_price - open_pos.entry_premium) if is_long else (open_pos.entry_premium - mark_price))
                     * open_pos.quantity,
                     2,
                 )
-                open_pos.current_premium = latest_close
+                open_pos.current_premium = mark_price
                 open_pos.unrealized_pnl_inr = pnl
 
                 exit_reason: Optional[str] = None
-                exit_price = latest_close
-                if (is_long and latest_close >= open_pos.target_price) or (
-                    not is_long and latest_close <= open_pos.target_price
+                exit_price = mark_price
+                if (is_long and mark_price >= open_pos.target_price) or (
+                    not is_long and mark_price <= open_pos.target_price
                 ):
                     exit_reason = "TARGET_HIT"
                     exit_price = open_pos.target_price
-                elif (is_long and latest_close <= open_pos.stop_loss_price) or (
-                    not is_long and latest_close >= open_pos.stop_loss_price
+                elif (is_long and mark_price <= open_pos.stop_loss_price) or (
+                    not is_long and mark_price >= open_pos.stop_loss_price
                 ):
                     exit_reason = "SL_HIT"
                     exit_price = open_pos.stop_loss_price
                 elif hhmm_ist >= "15:15":
                     exit_reason = "AUTO_SQUARE_OFF_315PM"
-                    exit_price = latest_close
+                    exit_price = mark_price
                 elif (risk.realized_pnl_inr + pnl) <= -risk.daily_max_loss_inr:
                     exit_reason = "DAILY_MAX_LOSS_GUARD"
-                    exit_price = latest_close
+                    exit_price = mark_price
                     risk.emergency_shutdown_active = True
-                    risk.shutdown_reason = f"Scheduler closed {symbol}: ₹{risk.daily_max_loss_inr} daily loss limit reached."
+                    risk.shutdown_reason = f"Scheduler closed {open_pos.symbol}: ₹{risk.daily_max_loss_inr} daily loss limit reached."
 
                 if exit_reason:
                     realized_pnl = round(
@@ -270,25 +317,40 @@ async def run_trading_day_tick(
                         2,
                     )
                     if mode == "LIVE" and live_api_key and smartapi_client.session.connected:
+                        opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or meta["token"])
+                        opt_exch = str((open_pos.greeks_json or {}).get("exchange") or meta["exchange"])
                         exit_side = "SELL" if is_long else "BUY"
+                        should_place_exit = True
                         try:
-                            await smartapi_client.place_order(
-                                api_key=live_api_key,
-                                payload={
-                                    "variety": "NORMAL",
-                                    "tradingsymbol": symbol,
-                                    "symboltoken": meta["token"],
-                                    "transactiontype": exit_side,
-                                    "exchange": meta["exchange"],
-                                    "ordertype": "MARKET",
-                                    "producttype": "INTRADAY",
-                                    "duration": "DAY",
-                                    "price": "0",
-                                    "quantity": str(open_pos.quantity),
-                                },
-                            )
-                        except Exception as exc:
-                            logger.error("LIVE exit order dispatch error for %s: %s", symbol, exc)
+                            broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+                            matching = [
+                                bp for bp in broker_positions
+                                if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
+                            ]
+                            if matching and int(float(matching[0].get("netqty", 0))) == 0:
+                                should_place_exit = False
+                        except Exception:
+                            pass
+
+                        if should_place_exit:
+                            try:
+                                await smartapi_client.place_order(
+                                    api_key=live_api_key,
+                                    payload={
+                                        "variety": "NORMAL",
+                                        "tradingsymbol": open_pos.symbol,
+                                        "symboltoken": opt_token,
+                                        "transactiontype": exit_side,
+                                        "exchange": opt_exch,
+                                        "ordertype": "MARKET",
+                                        "producttype": "INTRADAY",
+                                        "duration": "DAY",
+                                        "price": "0",
+                                        "quantity": str(open_pos.quantity),
+                                    },
+                                )
+                            except Exception as exc:
+                                logger.error("LIVE exit order dispatch error for %s: %s", open_pos.symbol, exc)
 
                     db.add(
                         Trade(
@@ -380,9 +442,21 @@ async def run_trading_day_tick(
                 market_outcomes[symbol] = {"status": "ALREADY_EXECUTED_THIS_BAR", "bar": bar_ts}
                 continue
 
-            # LIVE mode requires real Angel One SmartAPI connection
+            # LIVE mode requires real Angel One SmartAPI connection + NFO/BFO Option contract mapping + getOrderBook verify
             broker_verified = False
             broker_order_id = f"{mode}-{uuid.uuid4().hex[:6].upper()}"
+            order_symbol = symbol
+            order_side = result["direction"]
+            order_qty = result["quantity"]
+            order_entry = result["entry_price"]
+            order_sl = result["stop_loss"]
+            order_target = result["target"]
+            order_option_type = "SPOT"
+            order_expiry = "INTRADAY"
+            order_lots = 1
+            order_planned_risk = result["risk_per_trade"]
+            order_meta_json: Dict[str, Any] = {}
+
             if mode == "LIVE":
                 if not (live_api_key and smartapi_client.session.connected):
                     db.add(
@@ -395,25 +469,170 @@ async def run_trading_day_tick(
                     )
                     market_outcomes[symbol] = {"status": "AWAITING_SMARTAPI_AUTH", "signal": result["strategy_used"]}
                     continue
-                try:
-                    entry_resp = await smartapi_client.place_order(
-                        api_key=live_api_key,
-                        payload=result["angel_one_api"]["entryOrderPayload"],
+
+                if scrip_master.load_from_cache_if_empty() == 0:
+                    try:
+                        await scrip_master.refresh_from_angelone()
+                    except Exception as exc:
+                        db.add(
+                            AuditLog(
+                                actor="AUTOTRADE_SCHEDULER",
+                                action="SCRIP_MASTER_LOAD_FAILED",
+                                detail=f"Cannot resolve LIVE option contract for {symbol}: {exc}",
+                                severity="ERROR",
+                            )
+                        )
+                        market_outcomes[symbol] = {"status": "SCRIP_MASTER_UNAVAILABLE", "detail": str(exc)}
+                        continue
+
+                opt_type: Literal["CE", "PE"] = "CE" if result["direction"] == "BUY" else "PE"
+                contract = scrip_master.resolve_atm_option_contract(
+                    underlying=symbol,
+                    spot_price=latest_close,
+                    option_type=opt_type,
+                    today_date=current_ist.date(),
+                )
+                if contract is None:
+                    db.add(
+                        AuditLog(
+                            actor="AUTOTRADE_SCHEDULER",
+                            action="LIVE_OPTION_CONTRACT_NOT_FOUND",
+                            detail=f"No upcoming {opt_type} option contract found in OpenAPIScripMaster for {symbol} near ₹{latest_close}.",
+                            severity="WARN",
+                        )
                     )
+                    market_outcomes[symbol] = {"status": "OPTION_CONTRACT_NOT_FOUND", "optionType": opt_type}
+                    continue
+
+                try:
+                    opt_ltp = await smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=contract["exchange"],
+                        tradingsymbol=contract["symbol"],
+                        symboltoken=contract["token"],
+                    )
+                except Exception as exc:
+                    db.add(
+                        AuditLog(
+                            actor="AUTOTRADE_SCHEDULER",
+                            action="LIVE_OPTION_LTP_FAILED",
+                            detail=f"Failed to fetch live LTP for {contract['symbol']}: {exc}",
+                            severity="ERROR",
+                        )
+                    )
+                    market_outcomes[symbol] = {"status": "LIVE_OPTION_LTP_ERROR", "detail": str(exc)}
+                    continue
+
+                lotsize = int(contract["lotsize"])
+                cost_one_lot = round(opt_ltp * lotsize, 2)
+                if opt_ltp <= 0 or cost_one_lot > saved_capital:
+                    msg = f"1 lot of {contract['symbol']} costs ₹{cost_one_lot:,.2f} (> saved capital ₹{saved_capital:,.2f})."
+                    db.add(AuditLog(actor="AUTOTRADE_SCHEDULER", action="LIVE_INSUFFICIENT_CAPITAL_FOR_LOT", detail=msg, severity="WARN"))
+                    market_outcomes[symbol] = {"status": "INSUFFICIENT_CAPITAL_FOR_1_LOT", "detail": msg}
+                    continue
+
+                rem_daily_budget = max(0.0, risk.daily_max_loss_inr + min(0.0, risk.realized_pnl_inr))
+                effective_risk_budget = min(result["risk_per_trade"], rem_daily_budget)
+                max_affordable_sl_pts = round(effective_risk_budget / lotsize, 2)
+                if max_affordable_sl_pts < 2.0:
+                    msg = (
+                        f"Risk budget ₹{effective_risk_budget:,.2f} on 1 lot ({lotsize} qty) of {contract['symbol']} "
+                        f"allows only ₹{max_affordable_sl_pts:.2f} SL (< ₹2.00 minimum realistic option SL)."
+                    )
+                    db.add(AuditLog(actor="AUTOTRADE_SCHEDULER", action="LIVE_RISK_TOO_SMALL_FOR_LOT", detail=msg, severity="WARN"))
+                    market_outcomes[symbol] = {"status": "RISK_TOO_SMALL_FOR_1_LOT", "detail": msg}
+                    continue
+
+                sl_pts = round(min(max_affordable_sl_pts, max(2.0, opt_ltp * 0.15)), 2)
+                rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
+                lots = min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_risk_budget // (sl_pts * lotsize))))
+                opt_qty = lots * lotsize
+                opt_sl = round(max(0.05, opt_ltp - sl_pts), 2)
+                opt_target = round(opt_ltp + sl_pts * rr, 2)
+
+                try:
+                    entry_payload = {
+                        "variety": "NORMAL",
+                        "tradingsymbol": contract["symbol"],
+                        "symboltoken": contract["token"],
+                        "transactiontype": "BUY",  # Options buying only (no naked selling)
+                        "exchange": contract["exchange"],
+                        "ordertype": "MARKET",
+                        "producttype": "INTRADAY",
+                        "duration": "DAY",
+                        "price": "0",
+                        "quantity": str(opt_qty),
+                    }
+                    entry_resp = await smartapi_client.place_order(api_key=live_api_key, payload=entry_payload)
                     if not entry_resp.get("status"):
                         raise RuntimeError(entry_resp.get("message") or "Angel One rejected entry order")
                     broker_order_id = str((entry_resp.get("data") or {}).get("orderid") or broker_order_id)
-                    await smartapi_client.place_order(
-                        api_key=live_api_key,
-                        payload=result["angel_one_api"]["slOrderPayload"],
+
+                    # Verify actual broker order execution via getOrderBook before arming SL
+                    order_book = await smartapi_client.fetch_order_book(api_key=live_api_key)
+                    matched_order = next(
+                        (o for o in order_book if str(o.get("orderid")) == broker_order_id),
+                        None,
                     )
+                    if matched_order is not None:
+                        b_status = str(matched_order.get("status", "")).lower()
+                        if b_status in ("rejected", "cancelled"):
+                            reason = str(matched_order.get("text") or f"Order {b_status} by broker")
+                            db.add(
+                                AuditLog(
+                                    actor="AUTOTRADE_SCHEDULER",
+                                    action="LIVE_ORDER_REJECTED",
+                                    detail=f"Angel One {b_status} {contract['symbol']} (#{broker_order_id}): {reason}",
+                                    severity="ERROR",
+                                )
+                            )
+                            market_outcomes[symbol] = {"status": "LIVE_ORDER_REJECTED", "detail": reason}
+                            continue
+                        avg_px = float(matched_order.get("averageprice") or 0)
+                        if avg_px > 0:
+                            opt_ltp = round(avg_px, 2)
+                            opt_sl = round(max(0.05, opt_ltp - sl_pts), 2)
+                            opt_target = round(opt_ltp + sl_pts * rr, 2)
+
+                    sl_payload = {
+                        "variety": "STOPLOSS",
+                        "tradingsymbol": contract["symbol"],
+                        "symboltoken": contract["token"],
+                        "transactiontype": "SELL",
+                        "exchange": contract["exchange"],
+                        "ordertype": "STOPLOSS_LIMIT",
+                        "producttype": "INTRADAY",
+                        "duration": "DAY",
+                        "price": f"{opt_sl:.2f}",
+                        "triggerprice": f"{opt_sl:.2f}",
+                        "quantity": str(opt_qty),
+                    }
+                    sl_resp = await smartapi_client.place_order(api_key=live_api_key, payload=sl_payload)
+                    sl_order_id = str((sl_resp.get("data") or {}).get("orderid") or "")
+
                     broker_verified = True
+                    order_symbol = contract["symbol"]
+                    order_side = "BUY"
+                    order_qty = opt_qty
+                    order_entry = opt_ltp
+                    order_sl = opt_sl
+                    order_target = opt_target
+                    order_option_type = opt_type
+                    order_expiry = contract["expiry"]
+                    order_lots = lots
+                    order_planned_risk = round(sl_pts * opt_qty, 2)
+                    order_meta_json = {
+                        "symboltoken": contract["token"],
+                        "exchange": contract["exchange"],
+                        "strike": contract["strike"],
+                        "slOrderId": sl_order_id,
+                    }
                 except Exception as exc:
                     db.add(
                         AuditLog(
                             actor="AUTOTRADE_SCHEDULER",
                             action="LIVE_ORDER_FAILED",
-                            detail=f"Angel One LIVE order error for {symbol}: {exc}",
+                            detail=f"Angel One LIVE order error for {contract['symbol']}: {exc}",
                             severity="ERROR",
                         )
                     )
@@ -428,13 +647,13 @@ async def run_trading_day_tick(
                     broker_order_id=broker_order_id,
                     strategy_id=strat_id,
                     strategy_name=result["strategy_used"],
-                    symbol=symbol,
-                    side=result["direction"],
-                    order_type="LIMIT",
-                    quantity=result["quantity"],
-                    filled_qty=result["quantity"],
-                    price=result["entry_price"],
-                    trigger_price=result["stop_loss"],
+                    symbol=order_symbol,
+                    side=order_side,
+                    order_type="MARKET" if mode == "LIVE" else "LIMIT",
+                    quantity=order_qty,
+                    filled_qty=order_qty,
+                    price=order_entry,
+                    trigger_price=order_sl,
                     stage="FILLED_SL_ARMED",
                     trade_quality_score=85,
                     duplicate_guard_hash=dup_hash,
@@ -446,33 +665,33 @@ async def run_trading_day_tick(
                     execution_env=mode,
                     strategy_id=strat_id,
                     strategy_name=result["strategy_used"],
-                    symbol=symbol,
-                    underlying="NIFTY" if symbol == "NIFTY 50" else "SENSEX",
-                    option_type="SPOT",
-                    expiry="INTRADAY",
-                    side=result["direction"],
-                    quantity=result["quantity"],
-                    lots=1,
-                    entry_premium=result["entry_price"],
-                    current_premium=latest_close,
-                    stop_loss_price=result["stop_loss"],
-                    target_price=result["target"],
+                    symbol=order_symbol,
+                    underlying=underlying_key,
+                    option_type=order_option_type,
+                    expiry=order_expiry,
+                    side=order_side,
+                    quantity=order_qty,
+                    lots=order_lots,
+                    entry_premium=order_entry,
+                    current_premium=order_entry,
+                    stop_loss_price=order_sl,
+                    target_price=order_target,
                     trailing_sl_active=(result["strategy_used"] == "VWAP Pullback"),
-                    planned_risk_inr=result["risk_per_trade"],
+                    planned_risk_inr=order_planned_risk,
                     unrealized_pnl_inr=0.0,
                     exit_status="OPEN",
-                    greeks_json={},
+                    greeks_json=order_meta_json,
                     broker_verified=broker_verified,
                 )
             )
             risk.open_positions_count += 1
             risk.daily_trades_count += 1
-            risk.open_position_exposure_inr = round(risk.open_position_exposure_inr + result["risk_per_trade"], 2)
+            risk.open_position_exposure_inr = round(risk.open_position_exposure_inr + order_planned_risk, 2)
             db.add(
                 AuditLog(
                     actor="AUTOTRADE_SCHEDULER",
                     action="AUTO_TRADE_OPENED",
-                    detail=f"[{mode}] Opened {result['direction']} {result['quantity']} {symbol} @ ₹{result['entry_price']} via {result['strategy_used']}",
+                    detail=f"[{mode}] Opened {order_side} {order_qty} {order_symbol} @ ₹{order_entry} via {result['strategy_used']}",
                     severity="INFO",
                 )
             )
@@ -480,19 +699,20 @@ async def run_trading_day_tick(
                 Notification(
                     severity="SUCCESS",
                     category="TRADE_ENTRY",
-                    title=f"[{mode}] Auto-Opened {symbol} ({result['strategy_used']})",
-                    message=f"{result['direction']} {result['quantity']} @ ₹{result['entry_price']} | SL ₹{result['stop_loss']} · Target ₹{result['target']}",
+                    title=f"[{mode}] Auto-Opened {order_symbol} ({result['strategy_used']})",
+                    message=f"{order_side} {order_qty} @ ₹{order_entry} | SL ₹{order_sl} · Target ₹{order_target}",
                 )
             )
             opened_count += 1
             market_outcomes[symbol] = {
                 "status": "OPENED",
+                "contract": order_symbol,
                 "strategy": result["strategy_used"],
-                "direction": result["direction"],
-                "entryPrice": result["entry_price"],
-                "stopLoss": result["stop_loss"],
-                "target": result["target"],
-                "quantity": result["quantity"],
+                "direction": order_side,
+                "entryPrice": order_entry,
+                "stopLoss": order_sl,
+                "target": order_target,
+                "quantity": order_qty,
             }
 
         summary = f"[{mode}] Tick @ {hhmm_ist} IST: opened={opened_count}, closed={closed_count}"

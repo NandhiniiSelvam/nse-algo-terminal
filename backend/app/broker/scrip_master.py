@@ -1,11 +1,31 @@
 import json
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import httpx
 
+IST = timezone(timedelta(hours=5, minutes=30))
 SCRIP_MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 LOCAL_CACHE_PATH = Path(__file__).resolve().parent.parent.parent / "scrip_master_cache.json"
+
+
+def _parse_expiry_date(raw_expiry: str) -> Optional[date]:
+    cleaned = raw_expiry.strip().upper().replace("-", "")
+    for fmt in ("%d%b%Y", "%Y%m%d"):
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _normalize_strike(raw_strike: Any, spot_price: float) -> float:
+    val = float(raw_strike)
+    # Angel One OpenAPIScripMaster stores strikes scaled by 100 (e.g. 25500 -> 2550000.000000)
+    if val >= 100_000.0 and abs((val / 100.0) - spot_price) < abs(val - spot_price):
+        return round(val / 100.0, 2)
+    return round(val, 2)
 
 
 class ScripMasterService:
@@ -58,6 +78,80 @@ class ScripMasterService:
             and (expiry is None or r.get("expiry") == expiry)
         ]
         return matches[:limit]
+
+    def load_from_cache_if_empty(self) -> int:
+        if self._records:
+            return len(self._records)
+        if LOCAL_CACHE_PATH.exists():
+            try:
+                raw = json.loads(LOCAL_CACHE_PATH.read_text(encoding="utf-8"))
+                return self.load_records(raw, source="LOCAL_CACHE")
+            except Exception:
+                return 0
+        return 0
+
+    def resolve_atm_option_contract(
+        self,
+        *,
+        underlying: str,
+        spot_price: float,
+        option_type: Literal["CE", "PE"],
+        today_date: Optional[date] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolves nearest upcoming weekly/monthly ATM CE or PE contract from Angel One OpenAPIScripMaster.json.
+        Supports NIFTY (NFO, default lot 75) and SENSEX (BFO, default lot 20).
+        """
+        norm_underlying = "NIFTY" if underlying.upper().startswith("NIFTY") else "SENSEX"
+        target_seg = "BFO" if norm_underlying == "SENSEX" else "NFO"
+        default_lot = 20 if norm_underlying == "SENSEX" else 75
+        ref_date = today_date or datetime.now(IST).date()
+
+        candidates: List[tuple[date, float, Dict[str, Any]]] = []
+        for r in self._records:
+            if r.get("exch_seg") != target_seg:
+                continue
+            if str(r.get("name", "")).upper() != norm_underlying:
+                continue
+            if r.get("instrumenttype") != "OPTIDX":
+                continue
+            sym = str(r.get("symbol", "")).upper()
+            if not sym.endswith(option_type):
+                continue
+            exp_dt = _parse_expiry_date(str(r.get("expiry", "")))
+            if exp_dt is None or exp_dt < ref_date:
+                continue
+            try:
+                strike = _normalize_strike(r.get("strike", 0), spot_price)
+            except (TypeError, ValueError):
+                continue
+            if strike <= 0:
+                continue
+            candidates.append((exp_dt, abs(strike - spot_price), {**r, "_strike_num": strike, "_exp_dt": exp_dt}))
+
+        if not candidates:
+            return None
+
+        nearest_expiry = min(c[0] for c in candidates)
+        same_expiry = [c for c in candidates if c[0] == nearest_expiry]
+        same_expiry.sort(key=lambda item: item[1])
+        chosen = same_expiry[0][2]
+
+        try:
+            lotsize = max(1, int(float(chosen.get("lotsize") or default_lot)))
+        except (TypeError, ValueError):
+            lotsize = default_lot
+
+        return {
+            "symbol": str(chosen["symbol"]),
+            "token": str(chosen["token"]),
+            "exchange": target_seg,
+            "underlying": norm_underlying,
+            "optionType": option_type,
+            "strike": float(chosen["_strike_num"]),
+            "expiry": str(chosen.get("expiry", "")),
+            "lotsize": lotsize,
+        }
 
     def get_by_symbol(self, symbol: str) -> Optional[Dict[str, Any]]:
         sym = symbol.upper()

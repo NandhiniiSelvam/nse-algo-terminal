@@ -54,6 +54,7 @@ class SmartApiClient:
     LOGIN_PATH = "/rest/auth/angelbroking/user/v1/loginByPassword"
     RMS_PATH = "/rest/secure/angelbroking/user/v1/getRMS"
     CANDLE_PATH = "/rest/secure/angelbroking/historical/v1/getCandleData"
+    LTP_DATA_PATH = "/rest/secure/angelbroking/order/v1/getLtpData"
     PLACE_ORDER_PATH = "/rest/secure/angelbroking/order/v1/placeOrder"
     MODIFY_ORDER_PATH = "/rest/secure/angelbroking/order/v1/modifyOrder"
     ORDER_BOOK_PATH = "/rest/secure/angelbroking/order/v1/getOrderBook"
@@ -177,6 +178,49 @@ class SmartApiClient:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.MODIFY_ORDER_PATH}", json=payload, headers=headers)
             return resp.json()
+
+    async def fetch_ltp(
+        self,
+        api_key: str,
+        exchange: str,
+        tradingsymbol: str,
+        symboltoken: str,
+    ) -> float:
+        if not self.session.connected or not self.session.jwt_token:
+            raise RuntimeError("SmartAPI session not authenticated.")
+        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
+        body = {"exchange": exchange, "tradingsymbol": tradingsymbol, "symboltoken": symboltoken}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{self.BASE_URL}{self.LTP_DATA_PATH}", json=body, headers=headers)
+            data = resp.json()
+        if not data.get("status"):
+            raise RuntimeError(data.get("message") or f"getLtpData failed for {tradingsymbol}")
+        ltp = (data.get("data") or {}).get("ltp")
+        if ltp is None:
+            raise RuntimeError(f"Missing LTP in SmartAPI response for {tradingsymbol}")
+        return round(float(ltp), 2)
+
+    async def fetch_order_book(self, api_key: str) -> List[Dict[str, Any]]:
+        if not self.session.connected or not self.session.jwt_token:
+            raise RuntimeError("SmartAPI session not authenticated.")
+        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{self.BASE_URL}{self.ORDER_BOOK_PATH}", headers=headers)
+            data = resp.json()
+        if not data.get("status"):
+            raise RuntimeError(data.get("message") or "getOrderBook failed")
+        return data.get("data") or []
+
+    async def fetch_positions(self, api_key: str) -> List[Dict[str, Any]]:
+        if not self.session.connected or not self.session.jwt_token:
+            raise RuntimeError("SmartAPI session not authenticated.")
+        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{self.BASE_URL}{self.POSITION_PATH}", headers=headers)
+            data = resp.json()
+        if not data.get("status"):
+            raise RuntimeError(data.get("message") or "getPosition failed")
+        return data.get("data") or []
 
     def register_ws_subscription(self, tokens: List[str]) -> Dict[str, Any]:
         if self.session.ws_slots_used >= self.session.max_ws_slots and not self.session.subscribed_tokens:
