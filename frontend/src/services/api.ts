@@ -136,6 +136,83 @@ export interface LiveOptionChainResponse {
   }[];
 }
 
+export interface SchedulerStatusResponse {
+  activeMode: 'DEMO' | 'PAPER' | 'LIVE';
+  autoTradingEnabled: boolean;
+  requireTradeApproval: boolean;
+  useFixedSl: boolean;
+  lastTickAt: string | null;
+  lastTickSummary: string;
+  smartApiConnected: boolean;
+  brokerSyncSource?: string;
+  brokerSummary?: {
+    totalRealizedInr: number;
+    totalUnrealizedInr: number;
+    totalNetPnlInr: number;
+    source: string;
+  };
+  pendingSetups?: {
+    id: string;
+    underlying: string;
+    marketSymbol: string;
+    strategyName: string;
+    direction: string;
+    contractSymbol: string;
+    exchange: string;
+    optionType: string;
+    quantity: number;
+    ltpAtSignal: number;
+    fixedSl: number;
+    targetPrice: number;
+    plannedRiskInr: number;
+    barTimestamp: string;
+    summaryText: string;
+    createdAt: string;
+  }[];
+  openPositions: {
+    id: string;
+    env: 'DEMO' | 'PAPER' | 'LIVE';
+    symbol: string;
+    underlying: string;
+    strategyName: string;
+    side: string;
+    quantity: number;
+    entryPremium: number;
+    currentPremium: number;
+    stopLossPrice: number;
+    targetPrice: number;
+    unrealizedPnlInr: number;
+    trailingSlActive: boolean;
+    openedAt: string;
+    source?: string;
+  }[];
+  recentTrades: {
+    id: string;
+    env: 'DEMO' | 'PAPER' | 'LIVE';
+    symbol: string;
+    underlying?: string;
+    strategyName: string;
+    entryPrice: number;
+    exitPrice: number;
+    quantity: number;
+    netPnlInr: number;
+    exitReason: string;
+    closedAt: string;
+    source?: string;
+  }[];
+  brokerFills?: {
+    orderId: string;
+    symbol: string;
+    underlying: string;
+    exchange: string;
+    side: string;
+    quantity: number;
+    fillPrice: number;
+    fillTime: string;
+    variety: string;
+  }[];
+}
+
 export interface LiveMarketQuotesResponse {
   nifty50: number | null;
   sensex: number | null;
@@ -305,83 +382,7 @@ export const backendApi = {
       method: 'POST',
       body: JSON.stringify({ execution_mode, current_hhmm: '15:15' }),
     }),
-  getSchedulerStatus: () =>
-    request<{
-      activeMode: 'DEMO' | 'PAPER' | 'LIVE';
-      autoTradingEnabled: boolean;
-      requireTradeApproval: boolean;
-      useFixedSl: boolean;
-      lastTickAt: string | null;
-      lastTickSummary: string;
-      smartApiConnected: boolean;
-      brokerSyncSource?: string;
-      brokerSummary?: {
-        totalRealizedInr: number;
-        totalUnrealizedInr: number;
-        totalNetPnlInr: number;
-        source: string;
-      };
-      pendingSetups?: {
-        id: string;
-        underlying: string;
-        marketSymbol: string;
-        strategyName: string;
-        direction: string;
-        contractSymbol: string;
-        exchange: string;
-        optionType: string;
-        quantity: number;
-        ltpAtSignal: number;
-        fixedSl: number;
-        targetPrice: number;
-        plannedRiskInr: number;
-        barTimestamp: string;
-        summaryText: string;
-        createdAt: string;
-      }[];
-      openPositions: {
-        id: string;
-        env: 'DEMO' | 'PAPER' | 'LIVE';
-        symbol: string;
-        underlying: string;
-        strategyName: string;
-        side: string;
-        quantity: number;
-        entryPremium: number;
-        currentPremium: number;
-        stopLossPrice: number;
-        targetPrice: number;
-        unrealizedPnlInr: number;
-        trailingSlActive: boolean;
-        openedAt: string;
-        source?: string;
-      }[];
-      recentTrades: {
-        id: string;
-        env: 'DEMO' | 'PAPER' | 'LIVE';
-        symbol: string;
-        underlying?: string;
-        strategyName: string;
-        entryPrice: number;
-        exitPrice: number;
-        quantity: number;
-        netPnlInr: number;
-        exitReason: string;
-        closedAt: string;
-        source?: string;
-      }[];
-      brokerFills?: {
-        orderId: string;
-        symbol: string;
-        underlying: string;
-        exchange: string;
-        side: string;
-        quantity: number;
-        fillPrice: number;
-        fillTime: string;
-        variety: string;
-      }[];
-    }>('/autotrade/scheduler/status'),
+  getSchedulerStatus: () => request<SchedulerStatusResponse>('/autotrade/scheduler/status'),
   setSchedulerMode: (
     active_mode: 'DEMO' | 'PAPER' | 'LIVE',
     auto_trading_enabled = true,

@@ -16,14 +16,34 @@ import { usePlatform } from '../context/PlatformContext';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { DEMO_NIFTY_CANDLES } from '../data/demoData';
-import { AutotradeResult, backendApi, isBackendConfigured } from '../services/api';
+import { AutotradeResult, backendApi, isBackendConfigured, SchedulerStatusResponse } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
 import { useLiveAngelOneStream } from '../hooks/useLiveAngelOneStream';
 import { applyLiveTickToCandles } from '../utils/liveCandlePatch';
 
+const SCHED_CACHE_KEY = 'apex_cache_sched_status_v1';
+
+function readCachedJson<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedJson(key: string, val: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // ignore storage quota
+  }
+}
+
 interface MarketTradeItem {
   id: string;
   symbol: string;
+  underlying?: string;
   strategyName: string;
   side?: string;
   entryPrice: number;
@@ -54,6 +74,7 @@ interface MarketSectionProps {
   meetsStrategyRequirement: boolean;
   openTrades: MarketTradeItem[];
   closedTrades: MarketTradeItem[];
+  brokerFills?: NonNullable<SchedulerStatusResponse['brokerFills']>;
   closingPosId?: string | null;
   onCloseTrade?: (positionId: string) => Promise<void>;
   onSignalApproved?: (msg: string, ok: boolean) => void;
@@ -69,15 +90,34 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   meetsStrategyRequirement,
   openTrades,
   closedTrades,
+  brokerFills = [],
   closingPosId,
   onCloseTrade,
   onSignalApproved,
   liveTick,
 }) => {
   const [tf, setTf] = useState<'5m' | '15m' | '1h'>('5m');
-  const [candles, setCandles] = useState<CandlePoint[]>(() => (isBackendConfigured() ? [] : DEMO_NIFTY_CANDLES));
-  const [feedLabel, setFeedLabel] = useState<string>(isBackendConfigured() ? 'Connecting...' : 'Sample Data');
-  const [quote, setQuote] = useState<{ price: number; changePct: number } | null>(null);
+  const candleCacheKey = `apex_cache_candles_${symbol}_${tf}`;
+  const initialCachedCandles = isBackendConfigured()
+    ? readCachedJson<{ candles: CandlePoint[]; latestPrice: number; changePct: number; source: string }>(candleCacheKey)
+    : null;
+  const [candles, setCandles] = useState<CandlePoint[]>(() =>
+    initialCachedCandles?.candles?.length
+      ? initialCachedCandles.candles
+      : isBackendConfigured()
+        ? []
+        : DEMO_NIFTY_CANDLES
+  );
+  const [feedLabel, setFeedLabel] = useState<string>(
+    initialCachedCandles?.source === 'ANGELONE_SMARTAPI'
+      ? 'Angel One Live'
+      : isBackendConfigured()
+        ? 'Connecting...'
+        : 'Sample Data'
+  );
+  const [quote, setQuote] = useState<{ price: number; changePct: number } | null>(
+    initialCachedCandles ? { price: initialCachedCandles.latestPrice, changePct: initialCachedCandles.changePct } : null
+  );
   const [loading, setLoading] = useState(false);
   const [approvingSignal, setApprovingSignal] = useState(false);
   const [signalNotice, setSignalNotice] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -105,6 +145,33 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
       setCandles(data.candles);
       setQuote({ price: data.latestPrice, changePct: data.changePct });
       setFeedLabel(data.source === 'ANGELONE_SMARTAPI' ? 'Angel One Live' : 'Live Market');
+      writeCachedJson(`apex_cache_candles_${symbol}_${intervalVal}`, {
+        candles: data.candles.slice(-180),
+        latestPrice: data.latestPrice,
+        changePct: data.changePct,
+        source: data.source,
+      });
+      if (data.candles.length > 0) {
+        const simBars: SimCandle[] = data.candles.map((c) => ({
+          timestamp: c.timestamp,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume,
+        }));
+        setSignal(
+          runClientAutotradeEngine({
+            symbol,
+            savedCapital: savedCapitalInr,
+            candles: simBars,
+            dailyTurnoverCr: 1840,
+            majorNewsEvent: false,
+            mode: 'LIVE',
+            minRequiredCapital: requiredCapitalInr,
+          })
+        );
+      }
     } catch {
       setFeedLabel('Sample Data (Offline)');
       setCandles((prev) => (prev.length > 0 ? prev : DEMO_NIFTY_CANDLES));
@@ -144,11 +211,16 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   };
 
   useEffect(() => {
+    const cached = readCachedJson<{ candles: CandlePoint[]; latestPrice: number; changePct: number; source: string }>(
+      `apex_cache_candles_${symbol}_${tf}`
+    );
+    if (cached?.candles?.length) {
+      setCandles(cached.candles);
+      setQuote({ price: cached.latestPrice, changePct: cached.changePct });
+    }
     loadMarket(tf);
-    checkSignalNow(tf);
     const timer = window.setInterval(() => {
       loadMarket(tf);
-      checkSignalNow(tf);
     }, 300000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -407,6 +479,30 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
             </div>
           )}
         </div>
+
+        {brokerFills.length > 0 && (
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-cyan-300">
+              <span>Today&apos;s Angel One Executions ({brokerFills.length})</span>
+              <span className="text-[10px] font-normal text-slate-400">Live SmartAPI TradeBook</span>
+            </div>
+            <div className="max-h-32 space-y-1 overflow-y-auto">
+              {brokerFills.map((f, idx) => (
+                <div
+                  key={`${f.orderId}-${idx}`}
+                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1.5 font-mono text-[10px]"
+                >
+                  <span className="text-slate-200">
+                    <span className={f.side === 'BUY' ? 'text-emerald-300' : 'text-rose-300'}>{f.side}</span> {f.symbol} ({f.quantity})
+                  </span>
+                  <span className="text-slate-300">
+                    ₹{f.fillPrice} · {f.fillTime}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -450,6 +546,7 @@ export const DashboardPage: React.FC = () => {
     totalUnrealizedInr: number;
     totalNetPnlInr: number;
   } | null>(null);
+  const [brokerFills, setBrokerFills] = useState<NonNullable<SchedulerStatusResponse['brokerFills']>>([]);
   const [closingPosId, setClosingPosId] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [armingSetup, setArmingSetup] = useState<boolean>(false);
@@ -457,14 +554,59 @@ export const DashboardPage: React.FC = () => {
   const [niftyTick, setNiftyTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
   const [sensexTick, setSensexTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
 
-  useLiveAngelOneStream((q) => {
-    if (q.nifty50 && q.nifty50 > 0) {
-      setNiftyTick({ price: q.nifty50, unixTime: q.unixTime, source: q.source });
-    }
-    if (q.sensex && q.sensex > 0) {
-      setSensexTick({ price: q.sensex, unixTime: q.unixTime, source: q.source });
-    }
-  });
+  const applySchedulerSnapshot = (sched: SchedulerStatusResponse, persistCache = true) => {
+    setAutoTradingEnabled(sched.autoTradingEnabled);
+    setRequireApproval(Boolean(sched.requireTradeApproval));
+    setUseFixedSl(sched.useFixedSl !== false);
+    setBrokerSyncSource(sched.brokerSyncSource || 'LOCAL_DB');
+    if (sched.brokerSummary) setBrokerSummary(sched.brokerSummary);
+    setPendingSetups(sched.pendingSetups || []);
+    setBrokerFills(sched.brokerFills || []);
+    setOpenTrades(
+      (sched.openPositions || []).map((p) => ({
+        id: p.id,
+        symbol: p.symbol,
+        underlying: p.underlying,
+        strategyName: p.strategyName,
+        side: p.side,
+        entryPrice: p.entryPremium,
+        currentOrExitPrice: p.currentPremium,
+        stopLoss: p.stopLossPrice,
+        target: p.targetPrice,
+        quantity: p.quantity,
+        pnl: p.unrealizedPnlInr,
+        statusLabel: 'OPEN',
+        isOpen: true,
+      }))
+    );
+    setClosedTrades(
+      (sched.recentTrades || []).map((t) => ({
+        id: t.id,
+        symbol: t.symbol,
+        underlying: t.underlying,
+        strategyName: t.strategyName,
+        entryPrice: t.entryPrice,
+        currentOrExitPrice: t.exitPrice,
+        quantity: t.quantity,
+        pnl: t.netPnlInr,
+        statusLabel: t.exitReason,
+        isOpen: false,
+      }))
+    );
+    if (persistCache) writeCachedJson(SCHED_CACHE_KEY, sched);
+  };
+
+  useLiveAngelOneStream(
+    (q) => {
+      if (q.nifty50 && q.nifty50 > 0) {
+        setNiftyTick({ price: q.nifty50, unixTime: q.unixTime, source: q.source });
+      }
+      if (q.sensex && q.sensex > 0) {
+        setSensexTick({ price: q.sensex, unixTime: q.unixTime, source: q.source });
+      }
+    },
+    (sched) => applySchedulerSnapshot(sched, true)
+  );
 
   const handleClosePosition = async (positionId: string) => {
     setClosingPosId(positionId);
@@ -490,50 +632,21 @@ export const DashboardPage: React.FC = () => {
     if (!isBackendConfigured()) return;
     try {
       const sched = await backendApi.getSchedulerStatus();
-      setAutoTradingEnabled(sched.autoTradingEnabled);
-      setRequireApproval(Boolean(sched.requireTradeApproval));
-      setUseFixedSl(sched.useFixedSl !== false);
-      setBrokerSyncSource(sched.brokerSyncSource || 'LOCAL_DB');
-      if (sched.brokerSummary) setBrokerSummary(sched.brokerSummary);
-      setPendingSetups(sched.pendingSetups || []);
-      setOpenTrades(
-        sched.openPositions.map((p) => ({
-          id: p.id,
-          symbol: p.symbol,
-          strategyName: p.strategyName,
-          side: p.side,
-          entryPrice: p.entryPremium,
-          currentOrExitPrice: p.currentPremium,
-          stopLoss: p.stopLossPrice,
-          target: p.targetPrice,
-          quantity: p.quantity,
-          pnl: p.unrealizedPnlInr,
-          statusLabel: 'OPEN',
-          isOpen: true,
-        }))
-      );
-      setClosedTrades(
-        sched.recentTrades.map((t) => ({
-          id: t.id,
-          symbol: t.symbol,
-          strategyName: t.strategyName,
-          entryPrice: t.entryPrice,
-          currentOrExitPrice: t.exitPrice,
-          quantity: t.quantity,
-          pnl: t.netPnlInr,
-          statusLabel: t.exitReason,
-          isOpen: false,
-        }))
-      );
+      applySchedulerSnapshot(sched, true);
     } catch {
-      // ignore if offline
+      // keep existing live/cached view on transient error
     }
   };
 
   useEffect(() => {
+    const cachedSched = readCachedJson<SchedulerStatusResponse>(SCHED_CACHE_KEY);
+    if (cachedSched) {
+      applySchedulerSnapshot(cachedSched, false);
+    }
     loadSchedulerTrades();
-    const timer = window.setInterval(loadSchedulerTrades, 15000);
+    const timer = window.setInterval(loadSchedulerTrades, 4000);
     return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const realized = brokerSummary ? brokerSummary.totalRealizedInr : closedTrades.reduce((acc, t) => acc + t.pnl, 0);
@@ -542,11 +655,14 @@ export const DashboardPage: React.FC = () => {
   const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
   const dailyBudgetRemaining = Math.max(0, riskState.dailyMaxLossInr + Math.min(0, netPnl));
 
-  const isSensexSymbol = (sym: string) => sym.toUpperCase().includes('SENSEX');
-  const niftyOpen = openTrades.filter((t) => !isSensexSymbol(t.symbol));
-  const niftyClosed = closedTrades.filter((t) => !isSensexSymbol(t.symbol));
-  const sensexOpen = openTrades.filter((t) => isSensexSymbol(t.symbol));
-  const sensexClosed = closedTrades.filter((t) => isSensexSymbol(t.symbol));
+  const isSensexTrade = (t: { symbol: string; underlying?: string }) =>
+    t.underlying ? t.underlying.toUpperCase() === 'SENSEX' : t.symbol.toUpperCase().includes('SENSEX');
+  const niftyOpen = openTrades.filter((t) => !isSensexTrade(t));
+  const niftyClosed = closedTrades.filter((t) => !isSensexTrade(t));
+  const sensexOpen = openTrades.filter((t) => isSensexTrade(t));
+  const sensexClosed = closedTrades.filter((t) => isSensexTrade(t));
+  const niftyFills = brokerFills.filter((f) => f.underlying !== 'SENSEX');
+  const sensexFills = brokerFills.filter((f) => f.underlying === 'SENSEX');
 
   const handleSaveCapital = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -851,6 +967,7 @@ export const DashboardPage: React.FC = () => {
           meetsStrategyRequirement={meetsStrategyRequirement}
           openTrades={niftyOpen}
           closedTrades={niftyClosed}
+          brokerFills={niftyFills}
           closingPosId={closingPosId}
           onCloseTrade={handleClosePosition}
           onSignalApproved={(msg, ok) => {
@@ -869,6 +986,7 @@ export const DashboardPage: React.FC = () => {
           meetsStrategyRequirement={meetsStrategyRequirement}
           openTrades={sensexOpen}
           closedTrades={sensexClosed}
+          brokerFills={sensexFills}
           closingPosId={closingPosId}
           onCloseTrade={handleClosePosition}
           onSignalApproved={(msg, ok) => {

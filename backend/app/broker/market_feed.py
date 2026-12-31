@@ -8,9 +8,10 @@ Never invents market prices.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -22,6 +23,8 @@ SYMBOL_REGISTRY: Dict[str, Dict[str, str]] = {
 }
 
 _LIVE_QUOTES_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_CANDLE_CACHE: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
+_CANDLE_INFLIGHT: Dict[Tuple[str, str, str], asyncio.Task] = {}
 
 ANGEL_INTERVAL_MAP = {
     "1m": "ONE_MINUTE",
@@ -107,36 +110,44 @@ async def fetch_live_index_quotes(angel_api_key: Optional[str] = None) -> Dict[s
     source = "ANGELONE_SMARTAPI"
 
     if smartapi_client.session.connected and angel_api_key:
-        for sym in ("NIFTY 50", "SENSEX"):
-            meta = SYMBOL_REGISTRY[sym]
-            try:
-                ltp = await smartapi_client.fetch_ltp(
+        syms = ("NIFTY 50", "SENSEX")
+        results = await asyncio.gather(
+            *(
+                smartapi_client.fetch_ltp(
                     api_key=angel_api_key,
-                    exchange=meta["exchange"],
-                    tradingsymbol=meta.get("tradingsymbol", sym),
-                    symboltoken=meta["token"],
+                    exchange=SYMBOL_REGISTRY[s]["exchange"],
+                    tradingsymbol=SYMBOL_REGISTRY[s].get("tradingsymbol", s),
+                    symboltoken=SYMBOL_REGISTRY[s]["token"],
                 )
-                if ltp > 0:
-                    quotes[sym] = ltp
-            except Exception:
-                pass
+                for s in syms
+            ),
+            return_exceptions=True,
+        )
+        for sym, ltp_res in zip(syms, results):
+            if isinstance(ltp_res, (int, float)) and float(ltp_res) > 0:
+                quotes[sym] = float(ltp_res)
 
     if len(quotes) < 2:
         source = "NSE_PUBLIC_FEED" if not quotes else "HYBRID_SMARTAPI"
-        for sym in ("NIFTY 50", "SENSEX"):
-            if sym in quotes:
-                continue
+        missing = [s for s in ("NIFTY 50", "SENSEX") if s not in quotes]
+
+        async def _fetch_yahoo_quote(sym: str) -> tuple[str, Optional[float]]:
             try:
                 meta = SYMBOL_REGISTRY[sym]
                 url = f"https://query1.finance.yahoo.com/v8/finance/chart/{meta['yahoo']}"
-                async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+                async with httpx.AsyncClient(timeout=6.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
                     resp = await client.get(url, params={"interval": "1m", "range": "1d"})
                     resp.raise_for_status()
                     bars = normalize_candles_from_yahoo(resp.json())
                     if bars:
-                        quotes[sym] = float(bars[-1]["close"])
+                        return sym, float(bars[-1]["close"])
             except Exception:
                 pass
+            return sym, None
+
+        for sym, val in await asyncio.gather(*(_fetch_yahoo_quote(s) for s in missing)):
+            if val is not None:
+                quotes[sym] = val
 
     payload = {
         "nifty50": quotes.get("NIFTY 50"),
@@ -151,24 +162,22 @@ async def fetch_live_index_quotes(angel_api_key: Optional[str] = None) -> Dict[s
     return payload
 
 
-async def fetch_real_nse_candles(
-    symbol: str = "RELIANCE-EQ",
-    interval: str = "15m",
-    range_window: str = "5d",
-    angel_api_key: Optional[str] = None,
+async def _fetch_candles_uncached(
+    symbol: str,
+    interval: str,
+    range_window: str,
+    angel_api_key: Optional[str],
 ) -> Dict[str, Any]:
-    meta = SYMBOL_REGISTRY.get(symbol.upper())
-    if meta is None:
-        raise ValueError(f"Unsupported symbol '{symbol}'. Choose from: {', '.join(SYMBOL_REGISTRY.keys())}")
+    meta = SYMBOL_REGISTRY[symbol.upper()]
 
-    # 1. Try Angel One SmartAPI real-time historical candle API + live LTP when authenticated
+    # 1. Try Angel One SmartAPI real-time historical candle API + live LTP in parallel
     if smartapi_client.session.connected and angel_api_key:
         ist = timezone(timedelta(hours=5, minutes=30))
         now_ist = datetime.now(ist)
         lookback_days = _RANGE_DAYS_MAP.get(range_window, 5)
         from_ist = now_ist - timedelta(days=lookback_days)
         try:
-            raw_rows = await smartapi_client.fetch_historical_candles(
+            candles_task = smartapi_client.fetch_historical_candles(
                 api_key=angel_api_key,
                 exchange=meta["exchange"],
                 symboltoken=meta["token"],
@@ -176,21 +185,21 @@ async def fetch_real_nse_candles(
                 fromdate=from_ist.strftime("%Y-%m-%d 09:15"),
                 todate=now_ist.strftime("%Y-%m-%d %H:%M"),
             )
+            ltp_task = smartapi_client.fetch_ltp(
+                api_key=angel_api_key,
+                exchange=meta["exchange"],
+                tradingsymbol=meta.get("tradingsymbol", symbol),
+                symboltoken=meta["token"],
+            )
+            raw_rows, live_ltp = await asyncio.gather(candles_task, ltp_task, return_exceptions=True)
+            if isinstance(raw_rows, Exception):
+                raise raw_rows
             candles = normalize_candles_from_angelone(raw_rows)
-            try:
-                live_ltp = await smartapi_client.fetch_ltp(
-                    api_key=angel_api_key,
-                    exchange=meta["exchange"],
-                    tradingsymbol=meta.get("tradingsymbol", symbol),
-                    symboltoken=meta["token"],
-                )
-                if live_ltp > 0 and candles:
-                    last = candles[-1]
-                    last["close"] = live_ltp
-                    last["high"] = max(float(last["high"]), live_ltp)
-                    last["low"] = min(float(last["low"]), live_ltp)
-            except Exception:
-                pass
+            if isinstance(live_ltp, (int, float)) and float(live_ltp) > 0 and candles:
+                last = candles[-1]
+                last["close"] = float(live_ltp)
+                last["high"] = max(float(last["high"]), float(live_ltp))
+                last["low"] = min(float(last["low"]), float(live_ltp))
             if candles:
                 return {
                     "symbol": symbol,
@@ -207,7 +216,7 @@ async def fetch_real_nse_candles(
     yahoo_sym = meta["yahoo"]
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}"
     headers = {"User-Agent": "Mozilla/5.0"}
-    async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
         resp = await client.get(url, params={"interval": interval, "range": range_window})
         resp.raise_for_status()
         payload = resp.json()
@@ -224,3 +233,36 @@ async def fetch_real_nse_candles(
         "realtime": False,
         "candles": candles,
     }
+
+
+async def fetch_real_nse_candles(
+    symbol: str = "RELIANCE-EQ",
+    interval: str = "15m",
+    range_window: str = "5d",
+    angel_api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    meta = SYMBOL_REGISTRY.get(symbol.upper())
+    if meta is None:
+        raise ValueError(f"Unsupported symbol '{symbol}'. Choose from: {', '.join(SYMBOL_REGISTRY.keys())}")
+
+    cache_key = (symbol.upper(), interval, range_window)
+    now_mono = time.monotonic()
+    cached_entry = _CANDLE_CACHE.get(cache_key)
+    if cached_entry is not None and (now_mono - cached_entry[0]) < 15.0:
+        data = cached_entry[1]
+        # Upgrade NSE fallback immediately if SmartAPI just authenticated
+        if data.get("source") == "ANGELONE_SMARTAPI" or not (smartapi_client.session.connected and angel_api_key):
+            return data
+
+    inflight = _CANDLE_INFLIGHT.get(cache_key)
+    if inflight is None or inflight.done():
+        inflight = asyncio.create_task(_fetch_candles_uncached(symbol, interval, range_window, angel_api_key))
+        _CANDLE_INFLIGHT[cache_key] = inflight
+
+    try:
+        result = await asyncio.shield(inflight)
+        _CANDLE_CACHE[cache_key] = (time.monotonic(), result)
+        return result
+    finally:
+        if _CANDLE_INFLIGHT.get(cache_key) is inflight and inflight.done():
+            _CANDLE_INFLIGHT.pop(cache_key, None)

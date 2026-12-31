@@ -1,13 +1,23 @@
 import { useEffect, useRef } from 'react';
-import { backendApi, isBackendConfigured, LiveMarketQuotesResponse } from '../services/api';
+import {
+  backendApi,
+  isBackendConfigured,
+  LiveMarketQuotesResponse,
+  SchedulerStatusResponse,
+} from '../services/api';
 
 /**
- * Subscribes to real-time Angel One index ticks via WebSocket (/ws) with automatic
- * 3-second HTTP /market/live-quotes fallback when WebSocket is quiet or reconnecting.
+ * Subscribes to real-time Angel One index ticks & live option trade updates via WebSocket (/ws)
+ * with automatic 3-second HTTP /market/live-quotes fallback when WebSocket is quiet or reconnecting.
  */
-export function useLiveAngelOneStream(onQuotes: (q: LiveMarketQuotesResponse) => void) {
+export function useLiveAngelOneStream(
+  onQuotes: (q: LiveMarketQuotesResponse) => void,
+  onSchedulerUpdate?: (s: SchedulerStatusResponse) => void
+) {
   const callbackRef = useRef(onQuotes);
   callbackRef.current = onQuotes;
+  const schedRef = useRef(onSchedulerUpdate);
+  schedRef.current = onSchedulerUpdate;
 
   useEffect(() => {
     if (!isBackendConfigured()) return;
@@ -19,11 +29,16 @@ export function useLiveAngelOneStream(onQuotes: (q: LiveMarketQuotesResponse) =>
     const connectWs = () => {
       try {
         ws = backendApi.connectWebSocket((evt) => {
-          if (disposed || evt.event !== 'MARKET_TICK' || !evt.data) return;
-          const q = evt.data as LiveMarketQuotesResponse;
-          if (q.nifty50 || q.sensex) {
+          if (disposed || !evt.data) return;
+          if (evt.event === 'MARKET_TICK') {
+            const q = evt.data as LiveMarketQuotesResponse;
+            if (q.nifty50 || q.sensex) {
+              lastWsTickAt = Date.now();
+              callbackRef.current(q);
+            }
+          } else if (evt.event === 'SCHEDULER_LIVE_UPDATE' && schedRef.current) {
             lastWsTickAt = Date.now();
-            callbackRef.current(q);
+            schedRef.current(evt.data as SchedulerStatusResponse);
           }
         });
         ws.onopen = () => {

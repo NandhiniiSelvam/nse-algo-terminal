@@ -14,7 +14,13 @@ import { usePlatform } from '../context/PlatformContext';
 import { DEMO_NIFTY_CANDLES } from '../data/demoData';
 import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { StatusBadge } from '../components/common/StatusBadge';
-import { AutotradeResult, backendApi, isBackendConfigured, LiveOptionChainResponse } from '../services/api';
+import {
+  AutotradeResult,
+  backendApi,
+  isBackendConfigured,
+  LiveOptionChainResponse,
+  SchedulerStatusResponse,
+} from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
 import { useLiveAngelOneStream } from '../hooks/useLiveAngelOneStream';
 import { applyLiveTickToCandles } from '../utils/liveCandlePatch';
@@ -209,70 +215,79 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
 
   const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
 
+  const applySchedulerSnapshot = (sched: SchedulerStatusResponse, persistCache = true) => {
+    setAutoDeployEnabled(sched.autoTradingEnabled);
+    setRequireTradeApproval(Boolean(sched.requireTradeApproval));
+    setUseFixedSl(sched.useFixedSl !== false);
+    setBrokerSyncSource(sched.brokerSyncSource || 'LOCAL_DB');
+    setSchedulerSummary(sched.lastTickSummary);
+    setPendingSetups(sched.pendingSetups || []);
+    setBrokerFills(sched.brokerFills || []);
+    setOpenAutoPositions(
+      (sched.openPositions || []).map((p) => ({
+        id: p.id,
+        market: p.underlying === 'SENSEX' || p.symbol.startsWith('SENSEX') ? 'SENSEX' : 'NIFTY',
+        symbol: p.symbol as 'NIFTY 50' | 'SENSEX',
+        strategyUsed: p.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
+        signalBias: p.side === 'SELL' || p.side === 'SHORT' ? 'SHORT' : 'LONG',
+        entryPrice: p.entryPremium,
+        currentPrice: p.currentPremium,
+        stopLoss: p.stopLossPrice,
+        target: p.targetPrice,
+        quantity: p.quantity,
+        unrealizedPnl: p.unrealizedPnlInr,
+        slMode: p.trailingSlActive ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
+        barTimestamp: p.openedAt,
+        deployedAt: p.openedAt,
+        brokerOrderId: p.id,
+      }))
+    );
+    setClosedAutoTrades(
+      (sched.recentTrades || []).map((t) => ({
+        id: t.id,
+        symbol: t.symbol,
+        market: (t.underlying === 'SENSEX' || t.symbol.toUpperCase().includes('SENSEX') ? 'SENSEX' : 'NIFTY') as
+          | 'NIFTY'
+          | 'SENSEX',
+        strategyUsed: t.strategyName,
+        signalBias: 'LONG',
+        entryPrice: t.entryPrice,
+        exitPrice: t.exitPrice,
+        quantity: t.quantity,
+        realizedPnl: t.netPnlInr,
+        exitReason:
+          t.exitReason === 'TARGET_HIT'
+            ? 'Target Hit'
+            : t.exitReason === 'SL_HIT'
+              ? 'Stop-Loss Hit'
+              : t.exitReason === 'DAILY_MAX_LOSS_GUARD'
+                ? '₹800 Daily Loss Guard'
+                : t.exitReason === 'BROKER_CLOSED_SYNC'
+                  ? 'Closed on Angel One'
+                  : t.exitReason === 'ANGELONE_EXECUTED'
+                    ? 'Executed on Angel One'
+                    : t.exitReason === 'MANUAL_CLOSE_BY_USER'
+                      ? 'Manual Close'
+                      : '3:15 PM Auto Square-Off',
+        barTimestamp: t.closedAt,
+        closedAt: t.closedAt,
+      }))
+    );
+    if (persistCache) {
+      try {
+        localStorage.setItem('apex_cache_sched_status_v1', JSON.stringify(sched));
+      } catch {
+        // ignore storage quota
+      }
+    }
+  };
+
   const pollSchedulerTrades = async () => {
     if (!isBackendConfigured()) return;
     try {
       const sched = await backendApi.getSchedulerStatus();
-      setAutoDeployEnabled(sched.autoTradingEnabled);
-      setRequireTradeApproval(Boolean(sched.requireTradeApproval));
-      setUseFixedSl(sched.useFixedSl !== false);
-      setBrokerSyncSource(sched.brokerSyncSource || 'LOCAL_DB');
-      setSchedulerSummary(sched.lastTickSummary);
-      setPendingSetups(sched.pendingSetups || []);
-      setBrokerFills(sched.brokerFills || []);
-      await refreshBrokerStatus();
-
-      setOpenAutoPositions(
-        sched.openPositions.map((p) => ({
-          id: p.id,
-          market: p.underlying === 'SENSEX' || p.symbol.startsWith('SENSEX') ? 'SENSEX' : 'NIFTY',
-          symbol: p.symbol as 'NIFTY 50' | 'SENSEX',
-          strategyUsed: p.strategyName === '1-Hour Breakout' ? '1-Hour Breakout' : 'VWAP Pullback',
-          signalBias: p.side === 'SELL' || p.side === 'SHORT' ? 'SHORT' : 'LONG',
-          entryPrice: p.entryPremium,
-          currentPrice: p.currentPremium,
-          stopLoss: p.stopLossPrice,
-          target: p.targetPrice,
-          quantity: p.quantity,
-          unrealizedPnl: p.unrealizedPnlInr,
-          slMode: p.trailingSlActive ? 'DYNAMIC_VWAP_MODIFY' : 'FIXED_15_30_RR',
-          barTimestamp: p.openedAt,
-          deployedAt: p.openedAt,
-          brokerOrderId: p.id,
-        }))
-      );
-
-      setClosedAutoTrades(
-        sched.recentTrades.map((t) => ({
-          id: t.id,
-          symbol: t.symbol,
-          market: (t.underlying === 'SENSEX' || t.symbol.toUpperCase().includes('SENSEX') ? 'SENSEX' : 'NIFTY') as
-            | 'NIFTY'
-            | 'SENSEX',
-          strategyUsed: t.strategyName,
-          signalBias: 'LONG',
-          entryPrice: t.entryPrice,
-          exitPrice: t.exitPrice,
-          quantity: t.quantity,
-          realizedPnl: t.netPnlInr,
-          exitReason:
-            t.exitReason === 'TARGET_HIT'
-              ? 'Target Hit'
-              : t.exitReason === 'SL_HIT'
-                ? 'Stop-Loss Hit'
-                : t.exitReason === 'DAILY_MAX_LOSS_GUARD'
-                  ? '₹800 Daily Loss Guard'
-                  : t.exitReason === 'BROKER_CLOSED_SYNC'
-                    ? 'Closed on Angel One'
-                    : t.exitReason === 'ANGELONE_EXECUTED'
-                      ? 'Executed on Angel One'
-                      : t.exitReason === 'MANUAL_CLOSE_BY_USER'
-                        ? 'Manual Close'
-                        : '3:15 PM Auto Square-Off',
-          barTimestamp: t.closedAt,
-          closedAt: t.closedAt,
-        }))
-      );
+      applySchedulerSnapshot(sched, true);
+      refreshBrokerStatus();
     } catch {
       // Keep current view if scheduler poll hits transient timeout
     }
@@ -280,56 +295,23 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
 
   const syncFromLiveBackendScheduler = async (
     targetMarket: 'NIFTY' | 'SENSEX',
-    tf: '1m' | '5m' | '15m' | '1h',
+    _tf: '1m' | '5m' | '15m' | '1h',
     rawCandles: SimCandle[]
   ) => {
     const indexSymbol: 'NIFTY 50' | 'SENSEX' = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
-    if (!isBackendConfigured()) {
-      if (rawCandles.length > 0) {
-        setLatestEvaluation(
-          runClientAutotradeEngine({
-            symbol: indexSymbol,
-            savedCapital: savedCapitalInr,
-            candles: rawCandles,
-            dailyTurnoverCr: 1840,
-            majorNewsEvent: false,
-            mode: 'LIVE',
-            minRequiredCapital: requiredCapitalInr,
-          })
-        );
-      }
-      setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
-      return;
+    if (rawCandles.length > 0) {
+      setLatestEvaluation(
+        runClientAutotradeEngine({
+          symbol: indexSymbol,
+          savedCapital: savedCapitalInr,
+          candles: rawCandles,
+          dailyTurnoverCr: 1840,
+          majorNewsEvent: false,
+          mode: 'LIVE',
+          minRequiredCapital: requiredCapitalInr,
+        })
+      );
     }
-
-    await Promise.all([
-      (async () => {
-        try {
-          const evalRes = await backendApi.runAutotradeOnRealNse(
-            indexSymbol,
-            tf === '1h' ? '15m' : tf === '1m' ? '5m' : tf,
-            'LIVE'
-          );
-          setLatestEvaluation(evalRes.autotradeResult);
-        } catch {
-          if (rawCandles.length > 0) {
-            setLatestEvaluation(
-              runClientAutotradeEngine({
-                symbol: indexSymbol,
-                savedCapital: savedCapitalInr,
-                candles: rawCandles,
-                dailyTurnoverCr: 1840,
-                majorNewsEvent: false,
-                mode: 'LIVE',
-                minRequiredCapital: requiredCapitalInr,
-              })
-            );
-          }
-        }
-      })(),
-      pollSchedulerTrades(),
-    ]);
-
     setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
   };
 
@@ -364,6 +346,19 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
       setChangePct(candleRes.changePct);
       setChartSource(candleRes.source === 'ANGELONE_SMARTAPI' ? 'Angel One Live' : 'Live NSE/BSE');
       setChain(chainRes);
+      try {
+        localStorage.setItem(
+          `apex_cache_candles_${indexSymbol}_${tf}`,
+          JSON.stringify({
+            candles: candleRes.candles.slice(-180),
+            latestPrice: candleRes.latestPrice,
+            changePct: candleRes.changePct,
+            source: candleRes.source,
+          })
+        );
+      } catch {
+        // ignore quota
+      }
 
       const simCandles: SimCandle[] = candleRes.candles.map((c) => ({
         timestamp: c.timestamp,
@@ -387,15 +382,35 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
   };
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem('apex_cache_sched_status_v1');
+      if (raw) applySchedulerSnapshot(JSON.parse(raw) as SchedulerStatusResponse, false);
+    } catch {
+      // ignore
+    }
     pollSchedulerTrades();
     const tradeTimer = window.setInterval(() => {
       pollSchedulerTrades();
-    }, 5000);
+    }, 4000);
     return () => window.clearInterval(tradeTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    const idxSym = market === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
+    try {
+      const raw = localStorage.getItem(`apex_cache_candles_${idxSym}_${interval}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { candles: CandlePoint[]; latestPrice: number; changePct: number };
+        if (parsed.candles?.length) {
+          setCandles(parsed.candles);
+          setSpotPrice(parsed.latestPrice);
+          setChangePct(parsed.changePct);
+        }
+      }
+    } catch {
+      // ignore
+    }
     fetchMarketAndChain(market, interval);
     if (refreshMs <= 0) return;
     const timer = window.setInterval(() => {
@@ -405,15 +420,18 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [market, interval, refreshMs, autoDeployEnabled, savedCapitalInr]);
 
-  useLiveAngelOneStream((q) => {
-    const livePx = market === 'NIFTY' ? q.nifty50 : q.sensex;
-    if (!livePx || livePx <= 0) return;
-    setSpotPrice(livePx);
-    setCandles((prev) => applyLiveTickToCandles(prev, livePx, q.unixTime, interval));
-    if (q.source === 'ANGELONE_SMARTAPI') {
-      setChartSource('Angel One Stream LIVE');
-    }
-  });
+  useLiveAngelOneStream(
+    (q) => {
+      const livePx = market === 'NIFTY' ? q.nifty50 : q.sensex;
+      if (!livePx || livePx <= 0) return;
+      setSpotPrice(livePx);
+      setCandles((prev) => applyLiveTickToCandles(prev, livePx, q.unixTime, interval));
+      if (q.source === 'ANGELONE_SMARTAPI') {
+        setChartSource('Angel One Stream LIVE');
+      }
+    },
+    (sched) => applySchedulerSnapshot(sched, true)
+  );
 
   const s1Active = latestEvaluation?.strategy_used === 'VWAP Pullback' && latestEvaluation.trade_valid;
   const s2Active = latestEvaluation?.strategy_used === '1-Hour Breakout' && latestEvaluation.trade_valid;

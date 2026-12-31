@@ -813,19 +813,19 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
     broker_sync_source = "LOCAL_DB"
 
     if live_api_key and smartapi_client.session.connected:
-        try:
-            smartapi_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+        pos_res_api, ord_res_api, trd_res_api = await asyncio.gather(
+            smartapi_client.fetch_positions(api_key=live_api_key),
+            smartapi_client.fetch_order_book(api_key=live_api_key),
+            smartapi_client.fetch_trade_book(api_key=live_api_key),
+            return_exceptions=True,
+        )
+        if not isinstance(pos_res_api, Exception):
+            smartapi_positions = pos_res_api
             broker_sync_source = "ANGELONE_SMARTAPI"
-        except Exception:
-            smartapi_positions = []
-        try:
-            smartapi_orders = await smartapi_client.fetch_order_book(api_key=live_api_key)
-        except Exception:
-            smartapi_orders = []
-        try:
-            smartapi_fills = await smartapi_client.fetch_trade_book(api_key=live_api_key)
-        except Exception:
-            smartapi_fills = []
+        if not isinstance(ord_res_api, Exception):
+            smartapi_orders = ord_res_api
+        if not isinstance(trd_res_api, Exception):
+            smartapi_fills = trd_res_api
 
     def _infer_underlying(sym: str) -> str:
         up = sym.upper()
@@ -852,6 +852,36 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
     total_realized = 0.0
     total_unrealized = 0.0
 
+    # Prefetch live option LTPs in parallel for all open SmartAPI positions
+    open_bp_rows = [
+        bp for bp in smartapi_positions
+        if _infer_underlying(str(bp.get("tradingsymbol") or "")) != "OTHER" and int(float(bp.get("netqty") or 0)) != 0
+    ]
+    prefetched_ltps: Dict[str, float] = {}
+    if live_api_key and open_bp_rows:
+        ltp_coros = []
+        ltp_keys: List[str] = []
+        for bp in open_bp_rows:
+            sym_b = str(bp.get("tradingsymbol") or "")
+            tok_b = str(bp.get("symboltoken") or "")
+            und_b = _infer_underlying(sym_b)
+            exch_b = str(bp.get("exchange") or ("BFO" if und_b == "SENSEX" else "NFO"))
+            if tok_b:
+                ltp_keys.append(sym_b.upper())
+                ltp_coros.append(
+                    smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=exch_b,
+                        tradingsymbol=sym_b,
+                        symboltoken=tok_b,
+                    )
+                )
+        if ltp_coros:
+            ltp_results = await asyncio.gather(*ltp_coros, return_exceptions=True)
+            for k, v in zip(ltp_keys, ltp_results):
+                if isinstance(v, (int, float)) and float(v) > 0:
+                    prefetched_ltps[k] = float(v)
+
     for bp in smartapi_positions:
         sym = str(bp.get("tradingsymbol") or "")
         sym_up = sym.upper()
@@ -869,19 +899,9 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
 
         if net_qty != 0:
             seen_open_syms.add(sym_up)
-            ltp_v = round(float(bp.get("ltp") or 0), 2)
+            ltp_v = round(prefetched_ltps.get(sym_up, float(bp.get("ltp") or 0)), 2)
             tok = str(bp.get("symboltoken") or "")
             exch = str(bp.get("exchange") or ("BFO" if und == "SENSEX" else "NFO"))
-            if live_api_key and tok:
-                try:
-                    ltp_v = await smartapi_client.fetch_ltp(
-                        api_key=live_api_key,
-                        exchange=exch,
-                        tradingsymbol=sym,
-                        symboltoken=tok,
-                    )
-                except Exception:
-                    pass
             entry_v = buy_avg if net_qty > 0 else sell_avg
             if ltp_v > 0 and entry_v > 0:
                 live_unrl = round(((ltp_v - entry_v) if net_qty > 0 else (entry_v - ltp_v)) * abs(net_qty), 2)
@@ -1032,7 +1052,26 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
             )
 
     if broker_sync_source == "ANGELONE_SMARTAPI":
-        recent_trades_out = broker_closed_trades
+        seen_closed_syms = {str(t["symbol"]).upper() for t in broker_closed_trades}
+        extra_db_trades = [
+            {
+                "id": t.id,
+                "env": t.execution_env,
+                "symbol": t.symbol,
+                "underlying": _infer_underlying(t.symbol),
+                "strategyName": t.strategy_name,
+                "entryPrice": t.entry_price,
+                "exitPrice": t.exit_price,
+                "quantity": t.quantity,
+                "netPnlInr": t.net_pnl_inr,
+                "exitReason": t.exit_reason,
+                "closedAt": t.closed_at.isoformat(),
+                "source": "LOCAL_DB",
+            }
+            for t in db_trades
+            if t.symbol.upper() not in seen_closed_syms
+        ]
+        recent_trades_out = [*broker_closed_trades, *extra_db_trades]
     else:
         recent_trades_out = [
             {
@@ -1921,19 +1960,25 @@ async def _scheduler_loop(interval_seconds: int = 20) -> None:
 
 
 async def _market_stream_loop(interval_seconds: float = 2.5) -> None:
-    """Streams live Angel One NIFTY 50 & SENSEX ticks over WebSocket whenever browser clients are connected."""
+    """Streams live Angel One index quotes AND open positions/LTP/trades over WebSocket while clients are connected."""
     factory = get_session_factory()
     cached_api_key: Optional[str] = None
     while True:
         try:
             if ws_manager.active_connections:
-                if not (smartapi_client.session.connected and cached_api_key):
-                    async with factory() as session:
+                async with factory() as session:
+                    if not (smartapi_client.session.connected and cached_api_key):
                         cached_api_key = await _ensure_live_smartapi_session(session)
-                if smartapi_client.session.connected and cached_api_key:
-                    quotes = await fetch_live_index_quotes(angel_api_key=cached_api_key)
-                    if quotes.get("nifty50") or quotes.get("sensex"):
-                        await ws_manager.broadcast("MARKET_TICK", quotes)
+                    if smartapi_client.session.connected and cached_api_key:
+                        quotes, sched_snapshot = await asyncio.gather(
+                            fetch_live_index_quotes(angel_api_key=cached_api_key),
+                            build_live_scheduler_status(session),
+                            return_exceptions=True,
+                        )
+                        if isinstance(quotes, dict) and (quotes.get("nifty50") or quotes.get("sensex")):
+                            await ws_manager.broadcast("MARKET_TICK", quotes)
+                        if isinstance(sched_snapshot, dict):
+                            await ws_manager.broadcast("SCHEDULER_LIVE_UPDATE", sched_snapshot)
         except asyncio.CancelledError:
             break
         except Exception as exc:
