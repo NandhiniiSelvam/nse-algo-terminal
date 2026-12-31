@@ -487,8 +487,20 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
             assert res_rej["openedCount"] == 0
             assert res_rej["markets"]["NIFTY 50"]["status"] == "LIVE_ORDER_REJECTED"
 
-        # 3. Broker fills entry in getOrderBook -> buys NFO ATM CE, arms protective SL order, verifies position
+        # 3. Broker fills entry in getOrderBook -> buys NFO ATM CE, arms protective SL order, verifies tick & cancel before SL exit
         placed_payloads.clear()
+        canceled_orders = []
+        ltp_state = {"price": 85.0}
+
+        async def mock_fetch_ltp_dynamic(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+            return ltp_state["price"]
+
+        async def mock_cancel_order(api_key: str, order_id: str, variety: str = "STOPLOSS"):
+            canceled_orders.append((order_id, variety))
+            return {"status": True}
+
+        monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp_dynamic)
+        monkeypatch.setattr(smartapi_client, "cancel_order", mock_cancel_order)
         order_status_mode["status"] = "complete"
         async with factory() as db:
             res_fill = await run_trading_day_tick(
@@ -505,6 +517,27 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
             assert placed_payloads[0]["transactiontype"] == "BUY"
             assert placed_payloads[1]["variety"] == "STOPLOSS"
             assert placed_payloads[1]["transactiontype"] == "SELL"
+            # Verify STOPLOSS_LIMIT uses ₹0.05 tick size and limit price < triggerprice so fast drops fill cleanly
+            trig_px = float(placed_payloads[1]["triggerprice"])
+            lim_px = float(placed_payloads[1]["price"])
+            assert lim_px < trig_px
+            assert round(trig_px * 20) == pytest.approx(trig_px * 20)
+            assert round(lim_px * 20) == pytest.approx(lim_px * 20)
+
+        # 4. Option drops below SL -> scheduler cancels pending STOPLOSS order before firing MARKET SELL exit
+        ltp_state["price"] = 70.0
+        async with factory() as db:
+            res_sl_exit = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+            )
+            assert res_sl_exit["closedCount"] == 1
+            assert res_sl_exit["markets"]["NIFTY 50"]["exitReason"] == "SL_HIT"
+            assert canceled_orders == [("ORD-2", "STOPLOSS")]
+            assert placed_payloads[-1]["transactiontype"] == "SELL"
+            assert placed_payloads[-1]["ordertype"] == "MARKET"
 
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None

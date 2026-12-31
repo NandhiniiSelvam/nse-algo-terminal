@@ -59,6 +59,7 @@ class SmartApiClient:
     LTP_DATA_PATH = "/rest/secure/angelbroking/order/v1/getLtpData"
     PLACE_ORDER_PATH = "/rest/secure/angelbroking/order/v1/placeOrder"
     MODIFY_ORDER_PATH = "/rest/secure/angelbroking/order/v1/modifyOrder"
+    CANCEL_ORDER_PATH = "/rest/secure/angelbroking/order/v1/cancelOrder"
     ORDER_BOOK_PATH = "/rest/secure/angelbroking/order/v1/getOrderBook"
     POSITION_PATH = "/rest/secure/angelbroking/order/v1/getPosition"
 
@@ -188,6 +189,15 @@ class SmartApiClient:
         headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
         async with self._build_async_client(timeout=10.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.MODIFY_ORDER_PATH}", json=payload, headers=headers)
+            return resp.json()
+
+    async def cancel_order(self, api_key: str, order_id: str, variety: str = "STOPLOSS") -> Dict[str, Any]:
+        if not self.session.connected or not self.session.jwt_token:
+            raise RuntimeError("SmartAPI session not authenticated.")
+        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
+        body = {"variety": variety, "orderid": order_id}
+        async with self._build_async_client(timeout=10.0) as client:
+            resp = await client.post(f"{self.BASE_URL}{self.CANCEL_ORDER_PATH}", json=body, headers=headers)
             return resp.json()
 
     async def fetch_ltp(

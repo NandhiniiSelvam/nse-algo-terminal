@@ -50,6 +50,18 @@ _scheduler_task: Optional[asyncio.Task] = None
 _tick_lock = asyncio.Lock()
 
 
+def _round_tick(price: float, tick: float = 0.05) -> float:
+    """Rounds an NSE/BSE option price to the nearest valid ₹0.05 exchange tick."""
+    return round(max(tick, round(price / tick) * tick), 2)
+
+
+def _sl_limit_price(trigger_price: float) -> float:
+    """Computes a conservative SELL STOPLOSS_LIMIT limit price slightly below trigger so fast drops fill cleanly."""
+    trig = _round_tick(trigger_price)
+    buffer = max(1.0, round(trig * 0.03, 2))
+    return _round_tick(max(0.05, trig - buffer))
+
+
 async def get_or_create_scheduler_config(db: AsyncSession, email: Optional[str] = None) -> AutotradeSchedulerConfig:
     op_email = email or get_settings().DEFAULT_OPERATOR_EMAIL
     res = await db.execute(select(AutotradeSchedulerConfig).where(AutotradeSchedulerConfig.user_email == op_email))
@@ -219,6 +231,7 @@ async def run_trading_day_tick(
                 is_long = open_pos.side in ("BUY", "LONG")
                 is_option_pos = open_pos.option_type in ("CE", "PE")
                 mark_price = latest_close
+                broker_already_flat = False
                 if is_option_pos and mode == "LIVE" and live_api_key and smartapi_client.session.connected:
                     opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or "")
                     opt_exch = str((open_pos.greeks_json or {}).get("exchange") or ("BFO" if underlying_key == "SENSEX" else "NFO"))
@@ -233,6 +246,16 @@ async def run_trading_day_tick(
                         except Exception as exc:
                             logger.warning("Option LTP fetch failed for %s: %s", open_pos.symbol, exc)
                             mark_price = open_pos.current_premium
+                    try:
+                        broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+                        matching = [
+                            bp for bp in broker_positions
+                            if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
+                        ]
+                        if matching and int(float(matching[0].get("netqty", 0))) == 0:
+                            broker_already_flat = True
+                    except Exception:
+                        pass
 
                 if not is_option_pos and open_pos.strategy_name == "VWAP Pullback" and latest_vwap > 0:
                     if is_long:
@@ -254,7 +277,7 @@ async def run_trading_day_tick(
                             open_pos.stop_loss_price = cand_sl
                 elif is_option_pos and open_pos.strategy_name == "VWAP Pullback" and mark_price > open_pos.entry_premium:
                     # Trail option SL smoothly to lock gains as premium rises
-                    trailed_sl = round(mark_price - max(2.0, open_pos.entry_premium - open_pos.stop_loss_price), 2)
+                    trailed_sl = _round_tick(mark_price - max(2.0, open_pos.entry_premium - open_pos.stop_loss_price))
                     if trailed_sl > open_pos.stop_loss_price:
                         open_pos.stop_loss_price = trailed_sl
                         sl_order_id = str((open_pos.greeks_json or {}).get("slOrderId") or "")
@@ -262,6 +285,7 @@ async def run_trading_day_tick(
                         opt_exch = str((open_pos.greeks_json or {}).get("exchange") or "NFO")
                         if mode == "LIVE" and live_api_key and smartapi_client.session.connected and sl_order_id and opt_token:
                             try:
+                                trailed_limit = _sl_limit_price(trailed_sl)
                                 await smartapi_client.modify_order(
                                     api_key=live_api_key,
                                     payload={
@@ -270,7 +294,7 @@ async def run_trading_day_tick(
                                         "ordertype": "STOPLOSS_LIMIT",
                                         "producttype": "INTRADAY",
                                         "duration": "DAY",
-                                        "price": f"{trailed_sl:.2f}",
+                                        "price": f"{trailed_limit:.2f}",
                                         "triggerprice": f"{trailed_sl:.2f}",
                                         "quantity": str(open_pos.quantity),
                                         "tradingsymbol": open_pos.symbol,
@@ -291,7 +315,10 @@ async def run_trading_day_tick(
 
                 exit_reason: Optional[str] = None
                 exit_price = mark_price
-                if (is_long and mark_price >= open_pos.target_price) or (
+                if broker_already_flat:
+                    exit_reason = "SL_HIT" if mark_price <= open_pos.stop_loss_price else "BROKER_CLOSED_SYNC"
+                    exit_price = mark_price
+                elif (is_long and mark_price >= open_pos.target_price) or (
                     not is_long and mark_price <= open_pos.target_price
                 ):
                     exit_reason = "TARGET_HIT"
@@ -319,22 +346,36 @@ async def run_trading_day_tick(
                     if mode == "LIVE" and live_api_key and smartapi_client.session.connected:
                         opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or meta["token"])
                         opt_exch = str((open_pos.greeks_json or {}).get("exchange") or meta["exchange"])
+                        sl_order_id = str((open_pos.greeks_json or {}).get("slOrderId") or "")
                         exit_side = "SELL" if is_long else "BUY"
-                        should_place_exit = True
-                        try:
-                            broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
-                            matching = [
-                                bp for bp in broker_positions
-                                if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
-                            ]
-                            if matching and int(float(matching[0].get("netqty", 0))) == 0:
-                                should_place_exit = False
-                        except Exception:
-                            pass
+                        should_place_exit = not broker_already_flat
+
+                        # Cancel any pending STOPLOSS order first so Angel One doesn't block or double-sell on MARKET exit
+                        if should_place_exit and sl_order_id:
+                            try:
+                                await smartapi_client.cancel_order(
+                                    api_key=live_api_key,
+                                    order_id=sl_order_id,
+                                    variety="STOPLOSS",
+                                )
+                            except Exception as exc:
+                                logger.warning("SL cancel before MARKET exit (%s): %s", sl_order_id, exc)
 
                         if should_place_exit:
                             try:
-                                await smartapi_client.place_order(
+                                broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+                                matching = [
+                                    bp for bp in broker_positions
+                                    if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
+                                ]
+                                if matching and int(float(matching[0].get("netqty", 0))) == 0:
+                                    should_place_exit = False
+                            except Exception:
+                                pass
+
+                        if should_place_exit:
+                            try:
+                                exit_resp = await smartapi_client.place_order(
                                     api_key=live_api_key,
                                     payload={
                                         "variety": "NORMAL",
@@ -349,6 +390,8 @@ async def run_trading_day_tick(
                                         "quantity": str(open_pos.quantity),
                                     },
                                 )
+                                if not exit_resp.get("status"):
+                                    logger.error("Angel One rejected exit order for %s: %s", open_pos.symbol, exit_resp)
                             except Exception as exc:
                                 logger.error("LIVE exit order dispatch error for %s: %s", open_pos.symbol, exc)
 
@@ -547,8 +590,8 @@ async def run_trading_day_tick(
                 rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
                 lots = min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_risk_budget // (sl_pts * lotsize))))
                 opt_qty = lots * lotsize
-                opt_sl = round(max(0.05, opt_ltp - sl_pts), 2)
-                opt_target = round(opt_ltp + sl_pts * rr, 2)
+                opt_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
+                opt_target = _round_tick(opt_ltp + sl_pts * rr)
 
                 try:
                     entry_payload = {
@@ -591,9 +634,10 @@ async def run_trading_day_tick(
                         avg_px = float(matched_order.get("averageprice") or 0)
                         if avg_px > 0:
                             opt_ltp = round(avg_px, 2)
-                            opt_sl = round(max(0.05, opt_ltp - sl_pts), 2)
-                            opt_target = round(opt_ltp + sl_pts * rr, 2)
+                            opt_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
+                            opt_target = _round_tick(opt_ltp + sl_pts * rr)
 
+                    sl_limit_px = _sl_limit_price(opt_sl)
                     sl_payload = {
                         "variety": "STOPLOSS",
                         "tradingsymbol": contract["symbol"],
@@ -603,12 +647,21 @@ async def run_trading_day_tick(
                         "ordertype": "STOPLOSS_LIMIT",
                         "producttype": "INTRADAY",
                         "duration": "DAY",
-                        "price": f"{opt_sl:.2f}",
+                        "price": f"{sl_limit_px:.2f}",
                         "triggerprice": f"{opt_sl:.2f}",
                         "quantity": str(opt_qty),
                     }
                     sl_resp = await smartapi_client.place_order(api_key=live_api_key, payload=sl_payload)
-                    sl_order_id = str((sl_resp.get("data") or {}).get("orderid") or "")
+                    sl_order_id = str((sl_resp.get("data") or {}).get("orderid") or "") if sl_resp.get("status") else ""
+                    if not sl_order_id:
+                        db.add(
+                            AuditLog(
+                                actor="AUTOTRADE_SCHEDULER",
+                                action="LIVE_SL_ARM_FAILED",
+                                detail=f"Angel One SL order warning for {contract['symbol']}: {sl_resp}",
+                                severity="WARN",
+                            )
+                        )
 
                     broker_verified = True
                     order_symbol = contract["symbol"]
@@ -731,7 +784,7 @@ async def run_trading_day_tick(
         }
 
 
-async def _scheduler_loop(interval_seconds: int = 60) -> None:
+async def _scheduler_loop(interval_seconds: int = 20) -> None:
     factory = get_session_factory()
     while True:
         try:
@@ -744,7 +797,7 @@ async def _scheduler_loop(interval_seconds: int = 60) -> None:
         await asyncio.sleep(interval_seconds)
 
 
-def start_background_scheduler(interval_seconds: int = 60) -> None:
+def start_background_scheduler(interval_seconds: int = 20) -> None:
     global _scheduler_task
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_scheduler_loop(interval_seconds))
