@@ -98,10 +98,10 @@ def normalize_candles_from_angelone(rows: List[List[Any]]) -> List[Dict[str, Any
 
 
 async def fetch_live_index_quotes(angel_api_key: Optional[str] = None) -> Dict[str, Any]:
-    """Fetches real-time NIFTY 50 & SENSEX index quotes directly from Angel One getLtpData (with 0.4s dedupe)."""
+    """Fetches real-time NIFTY 50 & SENSEX index quotes directly from Angel One getLtpData (0.35s dedupe to stay < 10 OPS)."""
     now_mono = time.monotonic()
     cached = _LIVE_QUOTES_CACHE.get("data")
-    if cached is not None and (now_mono - float(_LIVE_QUOTES_CACHE.get("ts", 0.0))) < 0.4:
+    if cached is not None and (now_mono - float(_LIVE_QUOTES_CACHE.get("ts", 0.0))) < 0.35:
         return cached
 
     ist = timezone(timedelta(hours=5, minutes=30))

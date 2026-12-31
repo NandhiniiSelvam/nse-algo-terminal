@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -175,7 +175,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>(fixedMarket ?? 'NIFTY');
   const [interval, setIntervalTf] = useState<'1m' | '5m' | '15m' | '1h'>('5m');
-  const [refreshMs, setRefreshMs] = useState<number>(500); // Default 0.5 second live refresh
+  const [refreshMs, setRefreshMs] = useState<number>(100); // Default 0.1 second live refresh
   const [loading, setLoading] = useState<boolean>(false);
   const [balanceNotice, setBalanceNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [fetchingBalance, setFetchingBalance] = useState<boolean>(false);
@@ -205,6 +205,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
   const [approvingSetupId, setApprovingSetupId] = useState<string | null>(null);
   const [armingSetup, setArmingSetup] = useState<boolean>(false);
   const [closeTradeMsg, setCloseTradeMsg] = useState<string | null>(null);
+  const lastSchedSyncRef = useRef<number>(0);
 
   useEffect(() => {
     if (fixedMarket && market !== fixedMarket) {
@@ -217,6 +218,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
   const threePctTarget = Number((savedCapitalInr * 0.03).toFixed(2));
 
   const applySchedulerSnapshot = (sched: SchedulerStatusResponse, persistCache = true) => {
+    lastSchedSyncRef.current = Date.now();
     setAutoDeployEnabled(sched.autoTradingEnabled);
     setRequireTradeApproval(Boolean(sched.requireTradeApproval));
     setUseFixedSl(sched.useFixedSl !== false);
@@ -396,14 +398,14 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     let schedBusy = false;
     pollSchedulerTrades();
     const tradeTimer = window.setInterval(async () => {
-      if (schedBusy) return;
+      if (schedBusy || Date.now() - lastSchedSyncRef.current < 900) return;
       schedBusy = true;
       try {
         await pollSchedulerTrades();
       } finally {
         schedBusy = false;
       }
-    }, 500);
+    }, 100);
     return () => window.clearInterval(tradeTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -514,6 +516,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
               <option value={5000} className="bg-[#090d16]">Every 5 sec</option>
               <option value={1000} className="bg-[#090d16]">Every 1 sec</option>
               <option value={500} className="bg-[#090d16]">Every 0.5 sec</option>
+              <option value={100} className="bg-[#090d16]">Every 0.1 sec</option>
               <option value={0} className="bg-[#090d16]">Manual</option>
             </select>
           </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -560,8 +560,10 @@ export const DashboardPage: React.FC = () => {
   const [closeNotice, setCloseNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [niftyTick, setNiftyTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
   const [sensexTick, setSensexTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
+  const lastSchedSyncRef = useRef<number>(0);
 
   const applySchedulerSnapshot = (sched: SchedulerStatusResponse, persistCache = true) => {
+    lastSchedSyncRef.current = Date.now();
     setAutoTradingEnabled(sched.autoTradingEnabled);
     setRequireApproval(Boolean(sched.requireTradeApproval));
     setUseFixedSl(sched.useFixedSl !== false);
@@ -653,14 +655,14 @@ export const DashboardPage: React.FC = () => {
     let schedBusy = false;
     loadSchedulerTrades();
     const timer = window.setInterval(async () => {
-      if (schedBusy) return;
+      if (schedBusy || Date.now() - lastSchedSyncRef.current < 900) return;
       schedBusy = true;
       try {
         await loadSchedulerTrades();
       } finally {
         schedBusy = false;
       }
-    }, 500);
+    }, 100);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

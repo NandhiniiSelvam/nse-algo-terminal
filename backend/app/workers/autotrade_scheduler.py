@@ -1959,8 +1959,8 @@ async def _scheduler_loop(interval_seconds: int = 20) -> None:
         await asyncio.sleep(5 if has_open_pos else interval_seconds)
 
 
-async def _market_stream_loop(interval_seconds: float = 0.5) -> None:
-    """Streams live Angel One index quotes every 0.5s and open positions/trades every 1s over WebSocket while clients are connected."""
+async def _market_stream_loop(interval_seconds: float = 0.1) -> None:
+    """Streams live WebSocket market/trade updates at 0.1s cadence while keeping Angel One REST rate safely below SEBI 10 OPS."""
     factory = get_session_factory()
     cached_api_key: Optional[str] = None
     tick_idx = 0
@@ -1971,14 +1971,17 @@ async def _market_stream_loop(interval_seconds: float = 0.5) -> None:
                     if not (smartapi_client.session.connected and cached_api_key):
                         cached_api_key = await _ensure_live_smartapi_session(session)
                     if smartapi_client.session.connected and cached_api_key:
-                        if tick_idx % 2 == 0:
+                        if tick_idx % 12 == 0:
                             quotes, sched_snapshot = await asyncio.gather(
                                 fetch_live_index_quotes(angel_api_key=cached_api_key),
                                 build_live_scheduler_status(session),
                                 return_exceptions=True,
                             )
-                        else:
+                        elif tick_idx % 3 == 0:
                             quotes = await fetch_live_index_quotes(angel_api_key=cached_api_key)
+                            sched_snapshot = None
+                        else:
+                            quotes = None
                             sched_snapshot = None
                         if isinstance(quotes, dict) and (quotes.get("nifty50") or quotes.get("sensex")):
                             await ws_manager.broadcast("MARKET_TICK", quotes)
@@ -1997,7 +2000,7 @@ def start_background_scheduler(interval_seconds: int = 20) -> None:
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_scheduler_loop(interval_seconds))
     if _market_stream_task is None or _market_stream_task.done():
-        _market_stream_task = asyncio.create_task(_market_stream_loop(0.5))
+        _market_stream_task = asyncio.create_task(_market_stream_loop(0.1))
 
 
 async def stop_background_scheduler() -> None:
