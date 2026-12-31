@@ -205,10 +205,16 @@ export const ApiSettingsPage: React.FC = () => {
             3. Angel One SmartAPI Profile
           </div>
           <StatusBadge
-            label={brokerConnected ? 'SMARTAPI CONNECTED' : 'AWAITING CONNECT'}
+            label={brokerConnected ? 'SMARTAPI CONNECTED (AUTO-HEAL ON)' : 'AWAITING CONNECT'}
             variant={brokerConnected ? 'emerald' : 'amber'}
           />
         </div>
+        {brokerConnected && (
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+            Encrypted keys are saved permanently in the backend vault. Even after server sleep or token rollover,
+            SmartAPI reconnects automatically — no need to re-enter your API keys.
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>

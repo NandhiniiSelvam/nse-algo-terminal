@@ -62,6 +62,10 @@ async def save_broker_settings(
     cred.totp_secret_enc = encrypt_secret(body.totp_secret)
     cred.static_ipv4 = body.static_ipv4
     cred.max_ops = body.max_ops
+    cred.jwt_token_enc = ""
+    cred.refresh_token_enc = ""
+    cred.feed_token_enc = ""
+    cred.session_last_login_at = None
 
     db.add(
         AuditLog(

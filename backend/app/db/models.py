@@ -49,6 +49,10 @@ class BrokerCredential(Base):
     totp_secret_enc: Mapped[str] = mapped_column(Text, default="", nullable=False)
     static_ipv4: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     max_ops: Mapped[int] = mapped_column(Integer, default=9, nullable=False)
+    jwt_token_enc: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    refresh_token_enc: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    feed_token_enc: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    session_last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -229,7 +233,7 @@ class AutotradeSchedulerConfig(Base):
     user_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     active_mode: Mapped[str] = mapped_column(String(16), default="LIVE", nullable=False)
     auto_trading_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    require_trade_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    require_trade_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     use_fixed_sl: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_tick_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_tick_summary: Mapped[str] = mapped_column(Text, default="Scheduler initialized", nullable=False)

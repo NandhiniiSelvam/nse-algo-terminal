@@ -388,7 +388,7 @@ export const DashboardPage: React.FC = () => {
     }[]
   >([]);
   const [autoTradingEnabled, setAutoTradingEnabled] = useState<boolean>(true);
-  const [requireApproval, setRequireApproval] = useState<boolean>(true);
+  const [requireApproval, setRequireApproval] = useState<boolean>(false);
   const [useFixedSl, setUseFixedSl] = useState<boolean>(true);
   const [brokerSyncSource, setBrokerSyncSource] = useState<string>('LOCAL_DB');
   const [brokerSummary, setBrokerSummary] = useState<{

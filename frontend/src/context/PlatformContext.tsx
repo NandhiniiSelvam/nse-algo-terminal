@@ -311,8 +311,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   React.useEffect(() => {
     if (!isBackendConfigured()) return;
-    backendApi.setSchedulerMode('LIVE', true).catch(() => {});
     refreshBrokerStatus();
+    const timer = window.setInterval(() => {
+      refreshBrokerStatus();
+    }, 30000);
     backendApi
       .getSavedCapital()
       .then((res) => {
@@ -322,6 +324,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         localStorage.setItem('apex_saved_capital_inr_v2', String(res.saved_capital_inr));
       })
       .catch(() => {});
+    return () => window.clearInterval(timer);
   }, []);
 
   const meetsStrategyRequirement = savedCapitalInr >= requiredCapitalInr;

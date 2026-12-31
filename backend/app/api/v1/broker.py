@@ -11,6 +11,7 @@ from app.broker.smartapi_client import smartapi_client
 from app.core.security import decrypt_secret
 from app.db.models import AuditLog, BrokerCredential, User
 from app.db.session import get_db
+from app.workers.autotrade_scheduler import ensure_live_smartapi_session, persist_smartapi_session_to_db
 
 router = APIRouter(prefix="/broker", tags=["Angel One SmartAPI"])
 
@@ -25,7 +26,9 @@ class WsSubscribeRequest(BaseModel):
 
 
 @router.get("/status")
-async def get_broker_status() -> dict:
+async def get_broker_status(db: AsyncSession = Depends(get_db)) -> dict:
+    if not smartapi_client.session.connected:
+        await ensure_live_smartapi_session(db, force_relogin=False)
     return {
         "smartApi": smartapi_client.status_snapshot(),
         "scripMaster": {
@@ -62,6 +65,7 @@ async def connect_smartapi(
             totp_secret=decrypt_secret(cred.totp_secret_enc),
             static_ipv4=cred.static_ipv4,
         )
+        await persist_smartapi_session_to_db(db, cred)
     except Exception as exc:
         err_msg = str(exc).strip() or f"{type(exc).__name__}: SmartAPI or Lightsail proxy timed out/unreachable"
         db.add(AuditLog(actor="BROKER_WS", action="SMARTAPI_LOGIN_FAILED", detail=err_msg, severity="ERROR"))

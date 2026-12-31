@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 
@@ -69,6 +69,88 @@ class SmartApiClient:
         self.session = SmartApiSessionState()
         self._last_candle_calls: List[float] = []
         self._candle_lock: Optional[asyncio.Lock] = None
+        self._auth_lock: Optional[asyncio.Lock] = None
+        self._reauth_handler: Optional[Callable[[bool], Awaitable[Optional[str]]]] = None
+
+    def register_reauth_handler(self, handler: Callable[[bool], Awaitable[Optional[str]]]) -> None:
+        """Registers an async callback used to hydrate or re-login via stored vault TOTP credentials."""
+        self._reauth_handler = handler
+
+    @staticmethod
+    def _is_auth_failure(status_code: int, message: str = "", error_code: str = "") -> bool:
+        if status_code in (401, 403):
+            return True
+        hay = f"{message} {error_code}".lower()
+        return any(
+            k in hay
+            for k in (
+                "invalid token",
+                "token expired",
+                "session expired",
+                "not authenticated",
+                "unauthorized",
+                "ag8001",
+                "ag8002",
+                "ag8003",
+                "ab1010",
+            )
+        )
+
+    async def _ensure_or_reauth(self, force_relogin: bool = False) -> Optional[str]:
+        if self._reauth_handler is None:
+            return None
+        if self._auth_lock is None:
+            self._auth_lock = asyncio.Lock()
+        async with self._auth_lock:
+            if force_relogin:
+                self.session.connected = False
+                self.session.jwt_token = None
+            return await self._reauth_handler(force_relogin)
+
+    async def _authenticated_request(
+        self,
+        method: str,
+        path: str,
+        api_key: str,
+        *,
+        json_body: Optional[Dict[str, Any]] = None,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        """Executes a SmartAPI REST call and auto-reauthenticates once if session is missing or token expired."""
+        effective_key = api_key
+        if not self.session.connected or not self.session.jwt_token:
+            refreshed_key = await self._ensure_or_reauth(force_relogin=False)
+            if refreshed_key:
+                effective_key = refreshed_key
+            if not self.session.connected or not self.session.jwt_token:
+                raise RuntimeError("SmartAPI session not authenticated. Complete daily TOTP login first.")
+
+        for attempt in range(2):
+            headers = self._build_headers(effective_key, self.session.static_ipv4, self.session.jwt_token)
+            async with self._build_async_client(timeout=timeout) as client:
+                if method == "GET":
+                    resp = await client.get(f"{self.BASE_URL}{path}", headers=headers)
+                else:
+                    resp = await client.post(f"{self.BASE_URL}{path}", json=json_body, headers=headers)
+            try:
+                data = resp.json()
+            except Exception as exc:
+                snippet = resp.text.strip().replace("\n", " ")[:180]
+                raise RuntimeError(f"SmartAPI {path} returned HTTP {resp.status_code}: {snippet or type(exc).__name__}") from exc
+
+            err_msg = str(data.get("message") or "")
+            err_code = str(data.get("errorcode") or "")
+            is_auth_err = (not data.get("status") or resp.status_code in (401, 403)) and self._is_auth_failure(
+                resp.status_code, err_msg, err_code
+            )
+            if is_auth_err and attempt == 0 and self._reauth_handler is not None:
+                refreshed_key = await self._ensure_or_reauth(force_relogin=True)
+                if refreshed_key and self.session.connected and self.session.jwt_token:
+                    effective_key = refreshed_key
+                    continue
+            return data
+
+        return {}
 
     def _build_async_client(self, timeout: float = 10.0) -> httpx.AsyncClient:
         """Creates an httpx.AsyncClient routed through SMARTAPI_PROXY_URL when configured."""
@@ -149,11 +231,7 @@ class SmartApiClient:
         fromdate: str,
         todate: str,
     ) -> List[List[Any]]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated. Complete daily TOTP login first.")
-
         await self._throttle_candle_rate(max_rps=3)
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
         body = {
             "exchange": exchange,
             "symboltoken": symboltoken,
@@ -161,48 +239,26 @@ class SmartApiClient:
             "fromdate": fromdate,
             "todate": todate,
         }
-        async with self._build_async_client(timeout=15.0) as client:
-            resp = await client.post(f"{self.BASE_URL}{self.CANDLE_PATH}", json=body, headers=headers)
-            data = resp.json()
+        data = await self._authenticated_request("POST", self.CANDLE_PATH, api_key, json_body=body, timeout=15.0)
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "getCandleData failed")
         return data.get("data") or []
 
     async def fetch_funds(self, api_key: str) -> Dict[str, Any]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.get(f"{self.BASE_URL}{self.RMS_PATH}", headers=headers)
-            data = resp.json()
+        data = await self._authenticated_request("GET", self.RMS_PATH, api_key, timeout=10.0)
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "getRMS failed")
         return data.get("data") or {}
 
     async def place_order(self, api_key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.post(f"{self.BASE_URL}{self.PLACE_ORDER_PATH}", json=payload, headers=headers)
-            return resp.json()
+        return await self._authenticated_request("POST", self.PLACE_ORDER_PATH, api_key, json_body=payload, timeout=10.0)
 
     async def modify_order(self, api_key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.post(f"{self.BASE_URL}{self.MODIFY_ORDER_PATH}", json=payload, headers=headers)
-            return resp.json()
+        return await self._authenticated_request("POST", self.MODIFY_ORDER_PATH, api_key, json_body=payload, timeout=10.0)
 
     async def cancel_order(self, api_key: str, order_id: str, variety: str = "STOPLOSS") -> Dict[str, Any]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
         body = {"variety": variety, "orderid": order_id}
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.post(f"{self.BASE_URL}{self.CANCEL_ORDER_PATH}", json=body, headers=headers)
-            return resp.json()
+        return await self._authenticated_request("POST", self.CANCEL_ORDER_PATH, api_key, json_body=body, timeout=10.0)
 
     async def fetch_ltp(
         self,
@@ -211,13 +267,8 @@ class SmartApiClient:
         tradingsymbol: str,
         symboltoken: str,
     ) -> float:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
         body = {"exchange": exchange, "tradingsymbol": tradingsymbol, "symboltoken": symboltoken}
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.post(f"{self.BASE_URL}{self.LTP_DATA_PATH}", json=body, headers=headers)
-            data = resp.json()
+        data = await self._authenticated_request("POST", self.LTP_DATA_PATH, api_key, json_body=body, timeout=10.0)
         if not data.get("status"):
             raise RuntimeError(data.get("message") or f"getLtpData failed for {tradingsymbol}")
         ltp = (data.get("data") or {}).get("ltp")
@@ -226,34 +277,19 @@ class SmartApiClient:
         return round(float(ltp), 2)
 
     async def fetch_order_book(self, api_key: str) -> List[Dict[str, Any]]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.get(f"{self.BASE_URL}{self.ORDER_BOOK_PATH}", headers=headers)
-            data = resp.json()
+        data = await self._authenticated_request("GET", self.ORDER_BOOK_PATH, api_key, timeout=10.0)
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "getOrderBook failed")
         return data.get("data") or []
 
     async def fetch_positions(self, api_key: str) -> List[Dict[str, Any]]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.get(f"{self.BASE_URL}{self.POSITION_PATH}", headers=headers)
-            data = resp.json()
+        data = await self._authenticated_request("GET", self.POSITION_PATH, api_key, timeout=10.0)
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "getPosition failed")
         return data.get("data") or []
 
     async def fetch_trade_book(self, api_key: str) -> List[Dict[str, Any]]:
-        if not self.session.connected or not self.session.jwt_token:
-            raise RuntimeError("SmartAPI session not authenticated.")
-        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
-        async with self._build_async_client(timeout=10.0) as client:
-            resp = await client.get(f"{self.BASE_URL}{self.TRADE_BOOK_PATH}", headers=headers)
-            data = resp.json()
+        data = await self._authenticated_request("GET", self.TRADE_BOOK_PATH, api_key, timeout=10.0)
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "getTradeBook failed")
         return data.get("data") or []

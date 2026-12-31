@@ -9,7 +9,11 @@ from app.core.config import get_settings
 from app.db.redis_state import redis_state
 from app.db.seed import seed_initial_data
 from app.db.session import get_session_factory, init_db
-from app.workers.autotrade_scheduler import start_background_scheduler, stop_background_scheduler
+from app.workers.autotrade_scheduler import (
+    ensure_live_smartapi_session,
+    start_background_scheduler,
+    stop_background_scheduler,
+)
 from app.workers.reconciler import reconcile_on_startup
 
 
@@ -21,7 +25,8 @@ async def lifespan(_app: FastAPI):
     async with factory() as session:
         await seed_initial_data(session)
         await reconcile_on_startup(session)
-    start_background_scheduler(interval_seconds=60)
+        await ensure_live_smartapi_session(session, force_relogin=False)
+    start_background_scheduler(interval_seconds=20)
     yield
     await stop_background_scheduler()
     await redis_state.close()

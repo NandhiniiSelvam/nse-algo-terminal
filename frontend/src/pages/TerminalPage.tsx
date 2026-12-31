@@ -183,7 +183,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
 
   // Single Live Angel One Autonomous Scheduler State
   const [autoDeployEnabled, setAutoDeployEnabled] = useState<boolean>(true);
-  const [requireTradeApproval, setRequireTradeApproval] = useState<boolean>(true);
+  const [requireTradeApproval, setRequireTradeApproval] = useState<boolean>(false);
   const [useFixedSl, setUseFixedSl] = useState<boolean>(true);
   const [brokerSyncSource, setBrokerSyncSource] = useState<string>('LOCAL_DB');
   const [lastScanAt, setLastScanAt] = useState<string>('Pending');

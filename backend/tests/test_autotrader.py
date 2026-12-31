@@ -808,3 +808,113 @@ async def test_arm_next_trade_on_setup_waits_then_auto_enters_with_fixed_sl(tmp_
         assert pos.trailing_sl_active is False
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_smartapi_session_persists_hydrates_and_auto_reauths_on_expired_token(monkeypatch):
+    """
+    Verifies SmartAPI never stays disconnected:
+    1. TOTP login persists encrypted JWT in BrokerCredential.
+    2. Wiping in-memory session (Render restart/sleep) + calling GET /broker/status hydrates from DB without re-login.
+    3. An 'Invalid Token' error mid-session triggers automatic TOTP re-login and retries the broker call seamlessly.
+    """
+    from sqlalchemy import select
+
+    from app.broker.smartapi_client import smartapi_client
+    from app.core.security import decrypt_secret
+    from app.db.models import BrokerCredential
+    from app.db.session import get_session_factory
+
+    await init_db()
+    smartapi_client.session.connected = False
+    smartapi_client.session.jwt_token = None
+    smartapi_client.session.last_login_at = None
+
+    login_calls = {"count": 0}
+    rms_calls = {"count": 0}
+
+    async def mock_auth(client_code: str, api_key: str, pin: str, totp_secret: str, static_ipv4: str):
+        login_calls["count"] += 1
+        smartapi_client.session.connected = True
+        smartapi_client.session.client_code_masked = f"***{client_code[-2:]}"
+        smartapi_client.session.jwt_token = f"jwt-token-{login_calls['count']}"
+        smartapi_client.session.refresh_token = f"ref-token-{login_calls['count']}"
+        smartapi_client.session.feed_token = f"feed-token-{login_calls['count']}"
+        smartapi_client.session.static_ipv4 = static_ipv4
+        smartapi_client.session.last_login_at = datetime.now(timezone.utc).isoformat()
+        return {"connected": True, "clientCodeMasked": smartapi_client.session.client_code_masked}
+
+    monkeypatch.setattr(smartapi_client, "authenticate_with_totp", mock_auth)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        headers = await _auth_headers(client)
+        await client.put(
+            "/api/v1/settings/broker",
+            json={
+                "client_code": "A99988",
+                "api_key": "perm-api-key",
+                "pin": "4321",
+                "totp_secret": "JBSWY3DPEHPK3PXP",
+                "static_ipv4": "13.127.24.29",
+                "max_ops": 9,
+            },
+            headers=headers,
+        )
+
+        # 1. Connect once -> saves encrypted JWT into DB
+        conn = await client.post("/api/v1/broker/connect", headers=headers)
+        assert conn.status_code == 200
+        assert login_calls["count"] == 1
+
+        factory = get_session_factory()
+        async with factory() as db:
+            cred = (await db.execute(select(BrokerCredential))).scalar_one()
+            assert decrypt_secret(cred.jwt_token_enc) == "jwt-token-1"
+
+        # 2. Simulate Render sleep/restart by wiping in-memory session; /broker/status hydrates from DB without hitting login again
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        smartapi_client.session.last_login_at = None
+
+        st = await client.get("/api/v1/broker/status")
+        assert st.status_code == 200
+        assert st.json()["smartApi"]["connected"] is True
+        assert smartapi_client.session.jwt_token == "jwt-token-1"
+        assert login_calls["count"] == 1
+
+        # 3. Simulate Angel One returning 'Invalid Token' mid-day -> auto-reauths via TOTP & retries fetch_funds transparently
+        class _FakeResp:
+            def __init__(self, payload: dict, status_code: int = 200):
+                self._payload = payload
+                self.status_code = status_code
+                self.text = ""
+
+            def json(self):
+                return self._payload
+
+        class _FakeHttpClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url: str, headers: dict):
+                rms_calls["count"] += 1
+                if rms_calls["count"] == 1:
+                    return _FakeResp({"status": False, "errorcode": "AG8001", "message": "Invalid Token"})
+                assert headers.get("Authorization") == "Bearer jwt-token-2"
+                return _FakeResp({"status": True, "data": {"availablecash": "10000.0"}})
+
+        monkeypatch.setattr(smartapi_client, "_build_async_client", lambda timeout=10.0: _FakeHttpClient())
+        funds = await smartapi_client.fetch_funds("perm-api-key")
+        assert funds["availablecash"] == "10000.0"
+        assert login_calls["count"] == 2
+        assert rms_calls["count"] == 2
+
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        smartapi_client.session.last_login_at = None
