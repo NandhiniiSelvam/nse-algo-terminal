@@ -57,9 +57,9 @@ def _round_tick(price: float, tick: float = 0.05) -> float:
 
 
 def _sl_limit_price(trigger_price: float) -> float:
-    """Computes a conservative SELL STOPLOSS_LIMIT limit price slightly below trigger so fast drops fill cleanly."""
+    """Computes a conservative SELL STOPLOSS_LIMIT limit price safely below trigger so fast drops fill cleanly."""
     trig = _round_tick(trigger_price)
-    buffer = max(1.0, round(trig * 0.03, 2))
+    buffer = max(2.0, round(trig * 0.05, 2))
     return _round_tick(max(0.05, trig - buffer))
 
 
@@ -798,9 +798,60 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
                 live_unrl = round(((ltp_v - entry_v) if net_qty > 0 else (entry_v - ltp_v)) * abs(net_qty), 2)
             else:
                 live_unrl = unrealised_v
+
+            tracked = db_by_sym.get(sym_up)
+            if tracked is not None and ltp_v > 0:
+                tracked.current_premium = ltp_v
+                tracked.unrealized_pnl_inr = live_unrl
+                is_long_t = tracked.side in ("BUY", "LONG")
+                hit_sl = (is_long_t and tracked.stop_loss_price > 0 and ltp_v <= tracked.stop_loss_price) or (
+                    not is_long_t and tracked.stop_loss_price > 0 and ltp_v >= tracked.stop_loss_price
+                )
+                hit_tgt = (is_long_t and tracked.target_price > 0 and ltp_v >= tracked.target_price) or (
+                    not is_long_t and tracked.target_price > 0 and ltp_v <= tracked.target_price
+                )
+                if hit_sl or hit_tgt:
+                    try:
+                        risk_row = await get_or_create_today_risk(db, cfg.active_mode)  # type: ignore[arg-type]
+                        reason_now = "TARGET_HIT" if hit_tgt else "SL_HIT"
+                        realized_now = await _execute_position_exit(
+                            db,
+                            open_pos=tracked,
+                            risk=risk_row,
+                            mode=cfg.active_mode,
+                            live_api_key=live_api_key,
+                            display_symbol="NIFTY 50" if und == "NIFTY" else "SENSEX",
+                            default_token=tok,
+                            default_exchange=exch,
+                            exit_reason=reason_now,
+                            exit_price=ltp_v,
+                            broker_already_flat=False,
+                            raise_on_broker_error=False,
+                        )
+                        await db.commit()
+                        total_realized = round(total_realized + realized_now, 2)
+                        broker_closed_trades.append(
+                            {
+                                "id": f"auto-closed-{sym_up}",
+                                "env": cfg.active_mode,
+                                "symbol": sym,
+                                "underlying": und,
+                                "strategyName": tracked.strategy_name,
+                                "entryPrice": entry_v,
+                                "exitPrice": ltp_v,
+                                "quantity": abs(net_qty),
+                                "netPnlInr": realized_now,
+                                "exitReason": reason_now,
+                                "closedAt": datetime.now(timezone.utc).isoformat(),
+                                "source": "ANGELONE_SMARTAPI",
+                            }
+                        )
+                        continue
+                    except Exception as exc:
+                        logger.warning("Immediate SL/Target exit check failed for %s: %s", sym, exc)
+
             total_unrealized = round(total_unrealized + live_unrl, 2)
             total_realized = round(total_realized + realised_v, 2)
-            tracked = db_by_sym.get(sym_up)
             serialized_positions.append(
                 {
                     "id": tracked.id if tracked else f"broker:{exch}:{sym}:{tok}",
@@ -821,6 +872,30 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
                 }
             )
         elif buy_qty > 0 or sell_qty > 0:
+            tracked_flat = db_by_sym.get(sym_up)
+            if tracked_flat is not None:
+                try:
+                    risk_row = await get_or_create_today_risk(db, cfg.active_mode)  # type: ignore[arg-type]
+                    is_long_f = tracked_flat.side in ("BUY", "LONG")
+                    ex_px = sell_avg if (is_long_f and sell_avg > 0) else (buy_avg if buy_avg > 0 else tracked_flat.current_premium)
+                    reason_f = "SL_HIT" if (tracked_flat.stop_loss_price > 0 and ex_px <= tracked_flat.stop_loss_price) else "TARGET_HIT" if (tracked_flat.target_price > 0 and ex_px >= tracked_flat.target_price) else "BROKER_CLOSED_SYNC"
+                    await _execute_position_exit(
+                        db,
+                        open_pos=tracked_flat,
+                        risk=risk_row,
+                        mode=cfg.active_mode,
+                        live_api_key=live_api_key,
+                        display_symbol="NIFTY 50" if und == "NIFTY" else "SENSEX",
+                        default_token=str((tracked_flat.greeks_json or {}).get("symboltoken") or ""),
+                        default_exchange=str((tracked_flat.greeks_json or {}).get("exchange") or ("BFO" if und == "SENSEX" else "NFO")),
+                        exit_reason=reason_f,
+                        exit_price=ex_px,
+                        broker_already_flat=True,
+                        raise_on_broker_error=False,
+                    )
+                    await db.commit()
+                except Exception:
+                    pass
             total_realized = round(total_realized + (realised_v if realised_v != 0 else pnl_v), 2)
             qty_closed = max(buy_qty, sell_qty)
             exact_pnl = realised_v if realised_v != 0 else pnl_v
@@ -1473,14 +1548,20 @@ async def run_trading_day_tick(
 async def _scheduler_loop(interval_seconds: int = 20) -> None:
     factory = get_session_factory()
     while True:
+        has_open_pos = False
         try:
             async with factory() as session:
-                await run_trading_day_tick(session)
+                res = await run_trading_day_tick(session)
+                open_check = await session.execute(select(Position.id).limit(1))
+                has_open_pos = open_check.scalar_one_or_none() is not None
+                if isinstance(res, dict) and res.get("openedCount", 0) > 0:
+                    has_open_pos = True
         except asyncio.CancelledError:
             break
         except Exception as exc:
             logger.exception("Autonomous trading-day scheduler tick failed: %s", exc)
-        await asyncio.sleep(interval_seconds)
+        # Check open positions every 5s so software SL/Target triggers promptly without waiting until 3:15 PM
+        await asyncio.sleep(5 if has_open_pos else interval_seconds)
 
 
 def start_background_scheduler(interval_seconds: int = 20) -> None:

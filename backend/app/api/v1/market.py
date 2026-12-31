@@ -16,11 +16,15 @@ from app.db.session import get_db
 from app.engines.market_intel import market_intel_engine
 from app.engines.options_engine import classify_moneyness, compute_option_greeks
 from app.strategies.autotrader import IntradayCandle, backtest_autotrade_strategy, run_autotrade_engine
+from app.workers.autotrade_scheduler import _ensure_live_smartapi_session
 
 router = APIRouter(prefix="/market", tags=["Real NSE/BSE Market Data & Option Chain"])
 
 
 async def _optional_angel_api_key(db: AsyncSession) -> Optional[str]:
+    key = await _ensure_live_smartapi_session(db)
+    if key:
+        return key
     res = await db.execute(select(BrokerCredential).limit(1))
     cred = res.scalar_one_or_none()
     if cred and cred.api_key_enc:

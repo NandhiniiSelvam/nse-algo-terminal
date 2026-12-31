@@ -16,8 +16,8 @@ import httpx
 from app.broker.smartapi_client import smartapi_client
 
 SYMBOL_REGISTRY: Dict[str, Dict[str, str]] = {
-    "NIFTY 50": {"exchange": "NSE", "optionExchange": "NFO", "token": "99926000", "yahoo": "^NSEI", "name": "NIFTY 50 Index (NSE / NFO)"},
-    "SENSEX": {"exchange": "BSE", "optionExchange": "BFO", "token": "99919000", "yahoo": "^BSESN", "name": "BSE SENSEX Index (BSE / BFO)"},
+    "NIFTY 50": {"exchange": "NSE", "optionExchange": "NFO", "token": "99926000", "tradingsymbol": "Nifty 50", "yahoo": "^NSEI", "name": "NIFTY 50 Index (NSE / NFO)"},
+    "SENSEX": {"exchange": "BSE", "optionExchange": "BFO", "token": "99919000", "tradingsymbol": "SENSEX", "yahoo": "^BSESN", "name": "BSE SENSEX Index (BSE / BFO)"},
 }
 
 ANGEL_INTERVAL_MAP = {
@@ -100,29 +100,47 @@ async def fetch_real_nse_candles(
     if meta is None:
         raise ValueError(f"Unsupported symbol '{symbol}'. Choose from: {', '.join(SYMBOL_REGISTRY.keys())}")
 
-    # 1. Try Angel One SmartAPI real-time historical candle API when authenticated
+    # 1. Try Angel One SmartAPI real-time historical candle API + live LTP when authenticated
     if smartapi_client.session.connected and angel_api_key:
         ist = timezone(timedelta(hours=5, minutes=30))
         now_ist = datetime.now(ist)
         lookback_days = _RANGE_DAYS_MAP.get(range_window, 5)
         from_ist = now_ist - timedelta(days=lookback_days)
-        raw_rows = await smartapi_client.fetch_historical_candles(
-            api_key=angel_api_key,
-            exchange=meta["exchange"],
-            symboltoken=meta["token"],
-            interval=ANGEL_INTERVAL_MAP.get(interval, "FIFTEEN_MINUTE"),
-            fromdate=from_ist.strftime("%Y-%m-%d 09:15"),
-            todate=now_ist.strftime("%Y-%m-%d %H:%M"),
-        )
-        candles = normalize_candles_from_angelone(raw_rows)
-        return {
-            "symbol": symbol,
-            "name": meta["name"],
-            "interval": interval,
-            "source": "ANGELONE_SMARTAPI",
-            "realtime": True,
-            "candles": candles,
-        }
+        try:
+            raw_rows = await smartapi_client.fetch_historical_candles(
+                api_key=angel_api_key,
+                exchange=meta["exchange"],
+                symboltoken=meta["token"],
+                interval=ANGEL_INTERVAL_MAP.get(interval, "FIFTEEN_MINUTE"),
+                fromdate=from_ist.strftime("%Y-%m-%d 09:15"),
+                todate=now_ist.strftime("%Y-%m-%d %H:%M"),
+            )
+            candles = normalize_candles_from_angelone(raw_rows)
+            try:
+                live_ltp = await smartapi_client.fetch_ltp(
+                    api_key=angel_api_key,
+                    exchange=meta["exchange"],
+                    tradingsymbol=meta.get("tradingsymbol", symbol),
+                    symboltoken=meta["token"],
+                )
+                if live_ltp > 0 and candles:
+                    last = candles[-1]
+                    last["close"] = live_ltp
+                    last["high"] = max(float(last["high"]), live_ltp)
+                    last["low"] = min(float(last["low"]), live_ltp)
+            except Exception:
+                pass
+            if candles:
+                return {
+                    "symbol": symbol,
+                    "name": meta["name"],
+                    "interval": interval,
+                    "source": "ANGELONE_SMARTAPI",
+                    "realtime": True,
+                    "candles": candles,
+                }
+        except Exception:
+            pass
 
     # 2. Public NSE feed fallback (real NSE OHLCV prices, no fabricated ticks)
     yahoo_sym = meta["yahoo"]
