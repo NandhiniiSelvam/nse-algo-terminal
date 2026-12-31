@@ -175,7 +175,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>(fixedMarket ?? 'NIFTY');
   const [interval, setIntervalTf] = useState<'1m' | '5m' | '15m' | '1h'>('5m');
-  const [refreshMs, setRefreshMs] = useState<number>(300000); // Default 5 minutes
+  const [refreshMs, setRefreshMs] = useState<number>(1000); // Default 1 second live refresh
   const [loading, setLoading] = useState<boolean>(false);
   const [balanceNotice, setBalanceNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [fetchingBalance, setFetchingBalance] = useState<boolean>(false);
@@ -315,7 +315,11 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
   };
 
-  const fetchMarketAndChain = async (targetMarket: 'NIFTY' | 'SENSEX', tf: '1m' | '5m' | '15m' | '1h') => {
+  const fetchMarketAndChain = async (
+    targetMarket: 'NIFTY' | 'SENSEX',
+    tf: '1m' | '5m' | '15m' | '1h',
+    silent = false
+  ) => {
     const indexSymbol = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
     if (!isBackendConfigured()) {
       const demo = buildDemoChain(targetMarket);
@@ -335,7 +339,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
       return;
     }
 
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const [candleRes, chainRes] = await Promise.all([
         backendApi.getMarketCandles(indexSymbol, tf, tf === '1m' ? '1d' : '5d'),
@@ -377,7 +381,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
       setChartSource('Sample Data (Backend Offline)');
       await pollSchedulerTrades();
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -388,10 +392,17 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     } catch {
       // ignore
     }
+    let schedBusy = false;
     pollSchedulerTrades();
-    const tradeTimer = window.setInterval(() => {
-      pollSchedulerTrades();
-    }, 4000);
+    const tradeTimer = window.setInterval(async () => {
+      if (schedBusy) return;
+      schedBusy = true;
+      try {
+        await pollSchedulerTrades();
+      } finally {
+        schedBusy = false;
+      }
+    }, 1000);
     return () => window.clearInterval(tradeTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -411,10 +422,17 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     } catch {
       // ignore
     }
-    fetchMarketAndChain(market, interval);
+    let mktBusy = false;
+    fetchMarketAndChain(market, interval, false);
     if (refreshMs <= 0) return;
-    const timer = window.setInterval(() => {
-      fetchMarketAndChain(market, interval);
+    const timer = window.setInterval(async () => {
+      if (mktBusy) return;
+      mktBusy = true;
+      try {
+        await fetchMarketAndChain(market, interval, true);
+      } finally {
+        mktBusy = false;
+      }
     }, refreshMs);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -493,6 +511,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
               <option value={60000} className="bg-[#090d16]">Every 1 min</option>
               <option value={15000} className="bg-[#090d16]">Every 15 sec</option>
               <option value={5000} className="bg-[#090d16]">Every 5 sec</option>
+              <option value={1000} className="bg-[#090d16]">Every 1 sec</option>
               <option value={0} className="bg-[#090d16]">Manual</option>
             </select>
           </div>

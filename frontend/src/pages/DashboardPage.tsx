@@ -218,10 +218,17 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
       setCandles(cached.candles);
       setQuote({ price: cached.latestPrice, changePct: cached.changePct });
     }
+    let mktBusy = false;
     loadMarket(tf);
-    const timer = window.setInterval(() => {
-      loadMarket(tf);
-    }, 300000);
+    const timer = window.setInterval(async () => {
+      if (mktBusy) return;
+      mktBusy = true;
+      try {
+        await loadMarket(tf);
+      } finally {
+        mktBusy = false;
+      }
+    }, 15000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tf, savedCapitalInr]);
@@ -643,8 +650,17 @@ export const DashboardPage: React.FC = () => {
     if (cachedSched) {
       applySchedulerSnapshot(cachedSched, false);
     }
+    let schedBusy = false;
     loadSchedulerTrades();
-    const timer = window.setInterval(loadSchedulerTrades, 4000);
+    const timer = window.setInterval(async () => {
+      if (schedBusy) return;
+      schedBusy = true;
+      try {
+        await loadSchedulerTrades();
+      } finally {
+        schedBusy = false;
+      }
+    }, 1000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

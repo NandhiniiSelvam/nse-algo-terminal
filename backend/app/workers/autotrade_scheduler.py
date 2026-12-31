@@ -1959,8 +1959,8 @@ async def _scheduler_loop(interval_seconds: int = 20) -> None:
         await asyncio.sleep(5 if has_open_pos else interval_seconds)
 
 
-async def _market_stream_loop(interval_seconds: float = 2.5) -> None:
-    """Streams live Angel One index quotes AND open positions/LTP/trades over WebSocket while clients are connected."""
+async def _market_stream_loop(interval_seconds: float = 1.0) -> None:
+    """Streams live Angel One index quotes AND open positions/LTP/trades every 1s over WebSocket while clients are connected."""
     factory = get_session_factory()
     cached_api_key: Optional[str] = None
     while True:
@@ -1991,7 +1991,7 @@ def start_background_scheduler(interval_seconds: int = 20) -> None:
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_scheduler_loop(interval_seconds))
     if _market_stream_task is None or _market_stream_task.done():
-        _market_stream_task = asyncio.create_task(_market_stream_loop(2.5))
+        _market_stream_task = asyncio.create_task(_market_stream_loop(1.0))
 
 
 async def stop_background_scheduler() -> None:

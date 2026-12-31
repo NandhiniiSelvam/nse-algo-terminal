@@ -24,6 +24,7 @@ export function useLiveAngelOneStream(
 
     let ws: WebSocket | null = null;
     let lastWsTickAt = 0;
+    let inFlight = false;
     let disposed = false;
 
     const connectWs = () => {
@@ -56,10 +57,11 @@ export function useLiveAngelOneStream(
     connectWs();
 
     const fallbackTimer = window.setInterval(async () => {
-      if (disposed) return;
-      if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsTickAt < 4500) {
+      if (disposed || inFlight) return;
+      if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsTickAt < 1800) {
         return;
       }
+      inFlight = true;
       try {
         const q = await backendApi.getLiveMarketQuotes();
         if (!disposed && (q.nifty50 || q.sensex)) {
@@ -67,8 +69,10 @@ export function useLiveAngelOneStream(
         }
       } catch {
         // ignore transient network glitches
+      } finally {
+        inFlight = false;
       }
-    }, 3000);
+    }, 1000);
 
     return () => {
       disposed = true;
