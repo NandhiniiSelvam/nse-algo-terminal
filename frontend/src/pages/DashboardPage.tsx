@@ -56,6 +56,7 @@ interface MarketSectionProps {
   closedTrades: MarketTradeItem[];
   closingPosId?: string | null;
   onCloseTrade?: (positionId: string) => Promise<void>;
+  onSignalApproved?: (msg: string, ok: boolean) => void;
   liveTick?: { price: number; unixTime: number; source: string } | null;
 }
 
@@ -70,6 +71,7 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   closedTrades,
   closingPosId,
   onCloseTrade,
+  onSignalApproved,
   liveTick,
 }) => {
   const [tf, setTf] = useState<'5m' | '15m' | '1h'>('5m');
@@ -77,6 +79,8 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   const [feedLabel, setFeedLabel] = useState<string>(isBackendConfigured() ? 'Connecting...' : 'Sample Data');
   const [quote, setQuote] = useState<{ price: number; changePct: number } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [approvingSignal, setApprovingSignal] = useState(false);
+  const [signalNotice, setSignalNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [signal, setSignal] = useState<AutotradeResult | null>(() =>
     runClientAutotradeEngine({
       symbol,
@@ -242,18 +246,78 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
             minimum — no {symbol} trades will be taken.
           </p>
         ) : signal?.trade_valid ? (
-          <div className="mt-2 flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
-            <span className="text-emerald-300">
-              {signal.direction === 'BUY' ? 'LONG (CE)' : 'SHORT (PE)'} · Qty {signal.quantity}
-            </span>
-            <span>Entry: ₹{signal.entry_price}</span>
-            <span className="text-rose-300">SL: ₹{signal.stop_loss}</span>
-            <span className="text-emerald-300">Target: ₹{signal.target}</span>
+          <div className="mt-2.5 space-y-2.5">
+            <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
+              <span className="text-emerald-300">
+                {signal.direction === 'BUY' ? 'LONG (CE)' : 'SHORT (PE)'} · Qty {signal.quantity}
+              </span>
+              <span>Entry: ₹{signal.entry_price}</span>
+              <span className="text-rose-300">SL: ₹{signal.stop_loss}</span>
+              <span className="text-emerald-300">Target: ₹{signal.target}</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+              <span className="text-[11px] text-slate-400">
+                Places live CE/PE option · closes strictly at <strong className="text-slate-200">Target or SL</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={approvingSignal || openTrades.length > 0}
+                  onClick={async () => {
+                    setApprovingSignal(true);
+                    setSignalNotice(null);
+                    try {
+                      if (!isBackendConfigured()) {
+                        throw new Error('Connect live backend & Angel One in Settings first.');
+                      }
+                      const r = await backendApi.approveMarketSignal(symbol, tf);
+                      const okMsg = `Approved & Entered ${r.contract} (${r.strategy}) @ ₹${r.entryPrice} · Fixed SL ₹${r.stopLoss} · Target ₹${r.target}`;
+                      setSignalNotice({ ok: true, msg: okMsg });
+                      onSignalApproved?.(okMsg, true);
+                    } catch (err) {
+                      const errMsg = err instanceof Error ? err.message : 'Unable to execute approved setup.';
+                      setSignalNotice({ ok: false, msg: errMsg });
+                      onSignalApproved?.(errMsg, false);
+                    } finally {
+                      setApprovingSignal(false);
+                    }
+                  }}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {approvingSignal
+                    ? 'Taking Trade...'
+                    : openTrades.length > 0
+                      ? 'Position Already Open'
+                      : 'Approve & Take Trade'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSignal(null);
+                    setSignalNotice({ ok: true, msg: `Skipped current ${symbol} setup.` });
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                >
+                  Skip
+                </button>
+              </div>
+            </div>
           </div>
         ) : (
           <p className="mt-2 text-slate-400">
             No valid {symbol} trade right now — monitoring Strategy 1 (VWAP) → Strategy 2 (1-Hr Breakout).
           </p>
+        )}
+        {signalNotice && (
+          <div
+            className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+              signalNotice.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            {signalNotice.msg}
+          </div>
         )}
       </div>
 
@@ -337,16 +401,6 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                     <span className={`font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                       {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toFixed(2)}
                     </span>
-                    {onCloseTrade && (
-                      <button
-                        type="button"
-                        disabled={closingPosId === t.id}
-                        onClick={() => onCloseTrade(t.id)}
-                        className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50"
-                      >
-                        {closingPosId === t.id ? 'Closing...' : 'Close Trade'}
-                      </button>
-                    )}
                   </div>
                 </div>
               ))}
@@ -799,6 +853,10 @@ export const DashboardPage: React.FC = () => {
           closedTrades={niftyClosed}
           closingPosId={closingPosId}
           onCloseTrade={handleClosePosition}
+          onSignalApproved={(msg, ok) => {
+            setCloseNotice({ ok, msg });
+            if (ok) loadSchedulerTrades();
+          }}
           liveTick={niftyTick}
         />
 
@@ -813,6 +871,10 @@ export const DashboardPage: React.FC = () => {
           closedTrades={sensexClosed}
           closingPosId={closingPosId}
           onCloseTrade={handleClosePosition}
+          onSignalApproved={(msg, ok) => {
+            setCloseNotice({ ok, msg });
+            if (ok) loadSchedulerTrades();
+          }}
           liveTick={sensexTick}
         />
       </div>

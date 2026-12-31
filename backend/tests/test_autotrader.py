@@ -932,3 +932,73 @@ async def test_smartapi_session_persists_hydrates_and_auto_reauths_on_expired_to
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None
         smartapi_client.session.last_login_at = None
+
+
+@pytest.mark.asyncio
+async def test_approve_market_signal_opens_and_closes_strictly_on_target_or_sl(tmp_path):
+    """Approving a ready setup (e.g. 1-Hour Breakout Ready) opens with trailing_sl_active=False and closes on Target OR SL."""
+    from datetime import datetime
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.db.models import Base, Position, Trade, UserCapitalConfig
+    from app.workers.autotrade_scheduler import (
+        IST,
+        execute_approved_market_signal,
+        get_or_create_scheduler_config,
+        run_trading_day_tick,
+    )
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'approve_signal_test.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    weekday_morning = datetime(2026, 12, 14, 12, 30, tzinfo=IST)
+    breakout_bars = [
+        {"timestamp": "2026-12-14 09:15", "open": 25200, "high": 25210, "low": 25190, "close": 25205, "volume": 100000},
+        {"timestamp": "2026-12-14 09:45", "open": 25205, "high": 25212, "low": 25195, "close": 25208, "volume": 100000},
+        {"timestamp": "2026-12-14 10:15", "open": 25208, "high": 25215, "low": 25198, "close": 25210, "volume": 100000},
+        {"timestamp": "2026-12-14 10:30", "open": 25210, "high": 25216, "low": 25202, "close": 25214, "volume": 110000},
+        {"timestamp": "2026-12-14 12:30", "open": 25214, "high": 25220, "low": 25212, "close": 25216.8, "volume": 125000},
+    ]
+
+    async with factory() as db:
+        cfg = await get_or_create_scheduler_config(db)
+        cfg.active_mode = "PAPER"
+        db.add(UserCapitalConfig(user_email="desk@apex-nse.in", saved_capital_inr=50000.0))
+        await db.commit()
+
+        opened = await execute_approved_market_signal(
+            db,
+            symbol="NIFTY 50",
+            timeframe="5m",
+            now_ist=weekday_morning,
+            candles_override=breakout_bars,
+            ignore_market_hours=True,
+        )
+        assert opened["status"] == "OPENED"
+        assert opened["strategy"] == "1-Hour Breakout"
+
+        pos = (await db.execute(select(Position))).scalar_one()
+        assert pos.trailing_sl_active is False
+        target_px = pos.target_price
+
+        # Market hits Target -> must close cleanly at TARGET_HIT
+        target_bars = [*breakout_bars, {**breakout_bars[-1], "timestamp": "2026-12-14 12:35", "close": target_px + 1.0}]
+        tick_tgt = await run_trading_day_tick(
+            db,
+            override_mode="PAPER",
+            now_ist=weekday_morning,
+            candles_by_symbol={"NIFTY 50": target_bars, "SENSEX": []},
+            ignore_market_hours=True,
+        )
+        assert tick_tgt["closedCount"] == 1
+        assert tick_tgt["markets"]["NIFTY 50"]["exitReason"] == "TARGET_HIT"
+        assert (await db.execute(select(Position))).scalar_one_or_none() is None
+        tr = (await db.execute(select(Trade))).scalar_one()
+        assert tr.exit_reason == "TARGET_HIT"
+
+    await engine.dispose()

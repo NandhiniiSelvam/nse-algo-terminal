@@ -736,18 +736,47 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                 Latest scan ({lastScanAt}):{' '}
                 <strong className="text-slate-200">
                   {latestEvaluation?.trade_valid
-                    ? `${latestEvaluation.strategy_used} (${latestEvaluation.direction === 'BUY' ? 'Long' : 'Short'})`
+                    ? `${latestEvaluation.strategy_used} (${latestEvaluation.direction === 'BUY' ? 'Long CE' : 'Short PE'}) · Entry ₹${latestEvaluation.entry_price} · SL ₹${latestEvaluation.stop_loss} · Target ₹${latestEvaluation.target}`
                     : 'No valid trade right now'}
                 </strong>
               </span>
-              <span
-                className={`font-mono font-semibold ${
-                  totalAutoRealized + totalAutoUnrealized >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                Session P&amp;L: {totalAutoRealized + totalAutoUnrealized >= 0 ? '+' : ''}₹
-                {(totalAutoRealized + totalAutoUnrealized).toFixed(2)}
-              </span>
+              <div className="flex items-center gap-3">
+                {latestEvaluation?.trade_valid && marketOpenPositions.length === 0 && isBackendConfigured() && (
+                  <button
+                    type="button"
+                    disabled={armingSetup}
+                    onClick={async () => {
+                      setArmingSetup(true);
+                      setCloseTradeMsg(null);
+                      try {
+                        const r = await backendApi.approveMarketSignal(
+                          market === 'NIFTY' ? 'NIFTY 50' : 'SENSEX',
+                          interval
+                        );
+                        setCloseTradeMsg(
+                          `Approved & Entered ${r.contract} (${r.strategy}) @ ₹${r.entryPrice} · Fixed SL ₹${r.stopLoss} · Target ₹${r.target}.`
+                        );
+                        await pollSchedulerTrades();
+                      } catch (err) {
+                        setCloseTradeMsg(err instanceof Error ? err.message : 'Unable to execute approved setup.');
+                      } finally {
+                        setArmingSetup(false);
+                      }
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {armingSetup ? 'Taking...' : 'Approve & Take Trade'}
+                  </button>
+                )}
+                <span
+                  className={`font-mono font-semibold ${
+                    totalAutoRealized + totalAutoUnrealized >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  Session P&amp;L: {totalAutoRealized + totalAutoUnrealized >= 0 ? '+' : ''}₹
+                  {(totalAutoRealized + totalAutoUnrealized).toFixed(2)}
+                </span>
+              </div>
             </div>
           </div>
 

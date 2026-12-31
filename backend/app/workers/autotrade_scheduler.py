@@ -1716,6 +1716,199 @@ async def arm_next_trade_on_setup(
     }
 
 
+async def execute_approved_market_signal(
+    db: AsyncSession,
+    *,
+    symbol: Literal["NIFTY 50", "SENSEX"],
+    timeframe: Literal["1m", "5m", "15m", "1h"] = "5m",
+    now_ist: Optional[datetime] = None,
+    candles_override: Optional[List[Dict[str, Any]]] = None,
+    ignore_market_hours: bool = False,
+) -> Dict[str, Any]:
+    """
+    Executes a user-approved ready setup (e.g. '1-Hour Breakout Ready' or 'VWAP Pullback Ready')
+    directly on Angel One with strict Target OR Stop-Loss exit enforcement.
+    """
+    async with _tick_lock:
+        current_ist = now_ist or datetime.now(IST)
+        settings = get_settings()
+        sched_cfg = await get_or_create_scheduler_config(db, settings.DEFAULT_OPERATOR_EMAIL)
+        mode: Literal["DEMO", "PAPER", "LIVE"] = (
+            sched_cfg.active_mode if sched_cfg.active_mode in ("DEMO", "PAPER", "LIVE") else "LIVE"
+        )  # type: ignore[assignment]
+        underlying_key = "NIFTY" if symbol == "NIFTY 50" else "SENSEX"
+        meta = SYMBOL_REGISTRY[symbol]
+
+        risk = await get_or_create_today_risk(db, mode)  # type: ignore[arg-type]
+        if risk.emergency_shutdown_active:
+            raise RuntimeError("Daily ₹800 loss limit active — trading paused for today.")
+        if risk.daily_trades_count >= risk.daily_trade_limit:
+            raise RuntimeError(f"Daily trade limit ({risk.daily_trade_limit}/day) reached.")
+
+        existing_pos = await db.execute(
+            select(Position).where(Position.execution_env == mode, Position.underlying == underlying_key)
+        )
+        if existing_pos.scalar_one_or_none() is not None:
+            raise RuntimeError(f"Already holding an open {underlying_key} position.")
+
+        cap_res = await db.execute(
+            select(UserCapitalConfig).where(UserCapitalConfig.user_email == settings.DEFAULT_OPERATOR_EMAIL)
+        )
+        cap_cfg = cap_res.scalar_one_or_none()
+        saved_capital = cap_cfg.saved_capital_inr if cap_cfg else 10000.0
+
+        s1_res = await db.execute(select(Strategy).where(Strategy.id == "strat-vwap-pullback"))
+        s2_res = await db.execute(select(Strategy).where(Strategy.id == "strat-1h-breakout"))
+        s1_row = s1_res.scalar_one_or_none()
+        s2_row = s2_res.scalar_one_or_none()
+        s1_min_cap = s1_row.required_capital_inr if s1_row else 10000.0
+        s2_min_cap = s2_row.required_capital_inr if s2_row else 10000.0
+
+        live_api_key: Optional[str] = None
+        if mode == "LIVE":
+            live_api_key = await ensure_live_smartapi_session(db, force_relogin=False)
+            if not (live_api_key and smartapi_client.session.connected):
+                raise RuntimeError("Angel One SmartAPI is not connected. Reconnect in Settings first.")
+
+        raw_candles = candles_override
+        if raw_candles is None:
+            eff_tf = "15m" if timeframe == "1h" else ("5m" if timeframe == "1m" else timeframe)
+            feed = await fetch_real_nse_candles(
+                symbol=symbol,
+                interval=eff_tf,
+                range_window="5d",
+                angel_api_key=live_api_key,
+            )
+            raw_candles = feed["candles"]
+
+        today_prefix = current_ist.strftime("%Y-%m-%d")
+        today_raw = [c for c in raw_candles if str(c.get("timestamp", "")).startswith(today_prefix)]
+        if not today_raw:
+            today_raw = raw_candles[-60:]
+        if not today_raw:
+            raise RuntimeError(f"No intraday candle data available for {symbol}.")
+
+        intraday_objs = [
+            IntradayCandle(
+                timestamp=str(c["timestamp"]),
+                open=float(c["open"]),
+                high=float(c["high"]),
+                low=float(c["low"]),
+                close=float(c["close"]),
+                volume=max(float(c.get("volume", 0)), 1.0),
+            )
+            for c in today_raw
+        ]
+        latest_close = intraday_objs[-1].close
+        turnover_est = sum(c.close * max(c.volume, 100000.0) for c in intraday_objs)
+
+        result = run_autotrade_engine(
+            symbol=symbol,
+            symbol_token=meta["token"],
+            exchange=meta["exchange"],
+            saved_capital=saved_capital,
+            candles=intraday_objs,
+            daily_turnover_inr=turnover_est,
+            execution_mode="LIVE" if mode == "LIVE" else "PAPER",
+            broker_client=smartapi_client,
+            s1_min_capital=s1_min_cap,
+            s2_min_capital=s2_min_cap,
+        )
+        if not result["trade_valid"]:
+            raise RuntimeError(result.get("message") or f"No valid setup on {symbol} right now.")
+
+        bar_ts = intraday_objs[-1].timestamp
+        dup_hash = hashlib.sha256(
+            f"approved:{mode}:{symbol}:{bar_ts}:{result['strategy_used']}:{result['direction']}".encode("utf-8")
+        ).hexdigest()[:24]
+
+        contract_obj: Optional[Dict[str, Any]] = None
+        order_qty = result["quantity"]
+        order_entry = result["entry_price"]
+        order_sl = result["stop_loss"]
+        order_target = result["target"]
+        order_lots = 1
+        order_planned_risk = result["risk_per_trade"]
+        sl_pts = round(max(2.0, abs(order_entry - order_sl)), 2)
+        rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
+
+        if mode == "LIVE":
+            if scrip_master.load_from_cache_if_empty() == 0:
+                await scrip_master.refresh_from_angelone()
+            opt_type: Literal["CE", "PE"] = "CE" if result["direction"] == "BUY" else "PE"
+            contract = scrip_master.resolve_atm_option_contract(
+                underlying=symbol,
+                spot_price=latest_close,
+                option_type=opt_type,
+                today_date=current_ist.date(),
+            )
+            if contract is None:
+                raise RuntimeError(f"No upcoming {opt_type} option contract found for {symbol}.")
+            opt_ltp = await smartapi_client.fetch_ltp(
+                api_key=live_api_key,
+                exchange=contract["exchange"],
+                tradingsymbol=contract["symbol"],
+                symboltoken=contract["token"],
+            )
+            lotsize = int(contract["lotsize"])
+            cost_one_lot = round(opt_ltp * lotsize, 2)
+            if opt_ltp <= 0 or cost_one_lot > saved_capital:
+                raise RuntimeError(f"1 lot of {contract['symbol']} costs ₹{cost_one_lot:,.2f} (> capital ₹{saved_capital:,.2f}).")
+            rem_daily_budget = max(0.0, risk.daily_max_loss_inr + min(0.0, risk.realized_pnl_inr))
+            effective_risk_budget = min(result["risk_per_trade"], rem_daily_budget)
+            max_affordable_sl_pts = round(effective_risk_budget / lotsize, 2)
+            if max_affordable_sl_pts < 2.0:
+                raise RuntimeError(
+                    f"Remaining risk budget ₹{effective_risk_budget:,.2f} allows < ₹2.00 option SL on 1 lot ({lotsize} qty)."
+                )
+            sl_pts = round(min(max_affordable_sl_pts, max(2.0, opt_ltp * 0.15)), 2)
+            lots = min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_risk_budget // (sl_pts * lotsize))))
+            order_qty = lots * lotsize
+            order_entry = opt_ltp
+            order_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
+            order_target = _round_tick(opt_ltp + sl_pts * rr)
+            order_lots = lots
+            order_planned_risk = round(sl_pts * order_qty, 2)
+            contract_obj = {**contract, "option_type": opt_type}
+
+        outcome = await _place_and_record_entry(
+            db,
+            mode=mode,
+            symbol=symbol,
+            underlying_key=underlying_key,
+            strategy_name=result["strategy_used"],
+            direction=result["direction"],
+            live_api_key=live_api_key,
+            contract=contract_obj,
+            order_qty=order_qty,
+            order_entry=order_entry,
+            order_sl=order_sl,
+            order_target=order_target,
+            sl_pts=sl_pts,
+            rr=rr,
+            lots=order_lots,
+            planned_risk=order_planned_risk,
+            dup_hash=dup_hash,
+            use_fixed_sl=True,
+            risk=risk,
+        )
+        if outcome["status"] != "OPENED":
+            raise RuntimeError(outcome.get("detail") or outcome["status"])
+
+        pend_rows = await db.execute(
+            select(PendingTradeSetup).where(
+                PendingTradeSetup.execution_env == mode,
+                PendingTradeSetup.underlying == underlying_key,
+                PendingTradeSetup.status == "PENDING",
+            )
+        )
+        for ps in pend_rows.scalars().all():
+            ps.status = "EXECUTED"
+            ps.resolved_at = datetime.now(timezone.utc)
+        await db.commit()
+        return outcome
+
+
 async def _scheduler_loop(interval_seconds: int = 20) -> None:
     factory = get_session_factory()
     while True:

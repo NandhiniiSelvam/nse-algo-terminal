@@ -422,6 +422,19 @@ export const backendApi = {
       method: 'POST',
       body: JSON.stringify({ underlying: underlying ?? null }),
     }),
+  approveMarketSignal: (symbol: 'NIFTY 50' | 'SENSEX', timeframe: '1m' | '5m' | '15m' | '1h' = '5m') =>
+    request<{
+      status: string;
+      contract: string;
+      strategy: string;
+      entryPrice: number;
+      stopLoss: number;
+      target: number;
+      quantity: number;
+    }>('/autotrade/scheduler/approve-signal', {
+      method: 'POST',
+      body: JSON.stringify({ symbol, timeframe }),
+    }),
   triggerSchedulerTick: (mode?: 'DEMO' | 'PAPER' | 'LIVE') =>
     request<unknown>(`/autotrade/scheduler/tick${mode ? `?mode=${mode}` : ''}`, { method: 'POST' }),
   closeSchedulerPosition: (positionId: string) =>

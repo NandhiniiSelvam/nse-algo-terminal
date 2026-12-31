@@ -22,6 +22,7 @@ from app.workers.autotrade_scheduler import (
     approve_pending_setup,
     arm_next_trade_on_setup,
     build_live_scheduler_status,
+    execute_approved_market_signal,
     get_or_create_scheduler_config,
     manual_close_position,
     reject_pending_setup,
@@ -307,6 +308,11 @@ class ArmNextTradeRequest(BaseModel):
     underlying: Optional[Literal["NIFTY", "SENSEX"]] = None
 
 
+class ApproveMarketSignalRequest(BaseModel):
+    symbol: Literal["NIFTY 50", "SENSEX"]
+    timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+
+
 @router.get("/scheduler/status")
 async def get_scheduler_status(db: AsyncSession = Depends(get_db)) -> dict:
     return await build_live_scheduler_status(db)
@@ -371,6 +377,19 @@ async def arm_next_trade_endpoint(
 ) -> dict:
     underlying = body.underlying if body else None
     return await arm_next_trade_on_setup(db, underlying=underlying)
+
+
+@router.post("/scheduler/approve-signal")
+async def approve_signal_endpoint(
+    body: ApproveMarketSignalRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await execute_approved_market_signal(db, symbol=body.symbol, timeframe=body.timeframe)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/scheduler/tick")
