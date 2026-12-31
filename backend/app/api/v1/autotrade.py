@@ -20,6 +20,7 @@ from app.strategies.autotrader import (
 )
 from app.workers.autotrade_scheduler import (
     approve_pending_setup,
+    arm_next_trade_on_setup,
     build_live_scheduler_status,
     get_or_create_scheduler_config,
     manual_close_position,
@@ -302,6 +303,10 @@ class SchedulerModeUpdateRequest(BaseModel):
     use_fixed_sl: Optional[bool] = None
 
 
+class ArmNextTradeRequest(BaseModel):
+    underlying: Optional[Literal["NIFTY", "SENSEX"]] = None
+
+
 @router.get("/scheduler/status")
 async def get_scheduler_status(db: AsyncSession = Depends(get_db)) -> dict:
     return await build_live_scheduler_status(db)
@@ -357,6 +362,15 @@ async def reject_setup_endpoint(setup_id: str, db: AsyncSession = Depends(get_db
         return await reject_pending_setup(db, setup_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/scheduler/arm-next-trade")
+async def arm_next_trade_endpoint(
+    body: Optional[ArmNextTradeRequest] = None,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    underlying = body.underlying if body else None
+    return await arm_next_trade_on_setup(db, underlying=underlying)
 
 
 @router.post("/scheduler/tick")

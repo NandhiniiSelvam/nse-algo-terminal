@@ -1529,6 +1529,16 @@ async def run_trading_day_tick(
 
             if outcome["status"] == "OPENED":
                 opened_count += 1
+                pending_open_res = await db.execute(
+                    select(PendingTradeSetup).where(
+                        PendingTradeSetup.execution_env == mode,
+                        PendingTradeSetup.underlying == underlying_key,
+                        PendingTradeSetup.status == "PENDING",
+                    )
+                )
+                for ps in pending_open_res.scalars().all():
+                    ps.status = "EXECUTED"
+                    ps.resolved_at = datetime.now(timezone.utc)
             market_outcomes[symbol] = outcome
 
         summary = f"[{mode}] Tick @ {hhmm_ist} IST: opened={opened_count}, closed={closed_count}"
@@ -1545,6 +1555,78 @@ async def run_trading_day_tick(
             "closedCount": closed_count,
             "markets": market_outcomes,
         }
+
+
+async def arm_next_trade_on_setup(
+    db: AsyncSession,
+    *,
+    underlying: Optional[Literal["NIFTY", "SENSEX"]] = None,
+    now_ist: Optional[datetime] = None,
+    candles_by_symbol: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    ignore_market_hours: bool = False,
+) -> Dict[str, Any]:
+    """
+    User explicitly instructs the engine: "Take a trade if it comes under Strategy 1/2 setup."
+    - Enables Scanner ON, Auto-Take on Setup (require_trade_approval=False), and strict Fixed SL (use_fixed_sl=True).
+    - Immediately scans the live market:
+      * If a valid setup is active right now, enters immediately and closes strictly on Fixed SL.
+      * If no valid setup exists yet, stays ARMED without forcing a bad trade and automatically enters as soon as a valid setup triggers.
+    """
+    sched_cfg = await get_or_create_scheduler_config(db, get_settings().DEFAULT_OPERATOR_EMAIL)
+    sched_cfg.auto_trading_enabled = True
+    sched_cfg.require_trade_approval = False
+    sched_cfg.use_fixed_sl = True
+    db.add(
+        AuditLog(
+            actor="USER",
+            action="USER_ARMED_SETUP_EXECUTION",
+            detail=(
+                f"Armed auto-entry on valid setup ({underlying or 'ALL'}) with strict Fixed SL active."
+            ),
+            severity="INFO",
+        )
+    )
+    await db.commit()
+
+    tick_res = await run_trading_day_tick(
+        db,
+        now_ist=now_ist,
+        candles_by_symbol=candles_by_symbol,
+        ignore_market_hours=ignore_market_hours,
+        auto_approve=True,
+    )
+    opened_count = int(tick_res.get("openedCount", 0)) if isinstance(tick_res, dict) else 0
+    markets = tick_res.get("markets", {}) if isinstance(tick_res, dict) else {}
+    target_symbol = "NIFTY 50" if underlying == "NIFTY" else ("SENSEX" if underlying == "SENSEX" else None)
+    opened_details = [
+        v for k, v in markets.items()
+        if isinstance(v, dict) and v.get("status") == "OPENED" and (target_symbol is None or k == target_symbol)
+    ]
+
+    if opened_details:
+        first = opened_details[0]
+        msg = (
+            f"Valid setup matched right now! Entered {first.get('contract')} @ ₹{first.get('entryPrice')} "
+            f"(Fixed SL ₹{first.get('stopLoss')} · Target ₹{first.get('target')})."
+        )
+    else:
+        scope_label = underlying or "NIFTY 50 & SENSEX"
+        msg = (
+            f"Armed for {scope_label} with Fixed SL: waiting for a valid Strategy 1 / Strategy 2 setup. "
+            "No forced trade taken — will enter automatically as soon as setup matches."
+        )
+
+    return {
+        "armed": True,
+        "autoTradingEnabled": True,
+        "requireTradeApproval": False,
+        "useFixedSl": True,
+        "openedNow": len(opened_details) > 0,
+        "openedCount": opened_count,
+        "status": "OPENED_NOW" if opened_details else "ARMED_WAITING_FOR_SETUP",
+        "message": msg,
+        "tickResult": tick_res,
+    }
 
 
 async def _scheduler_loop(interval_seconds: int = 20) -> None:

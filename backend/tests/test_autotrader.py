@@ -728,3 +728,83 @@ def test_backtest_breakout_only_strategy_mode():
     )
     assert report["sampleSize"] == 1
     assert report["trades"][0]["strategy"] == "1-Hour Breakout"
+
+
+@pytest.mark.asyncio
+async def test_arm_next_trade_on_setup_waits_then_auto_enters_with_fixed_sl(tmp_path):
+    """When user asks to take trade if setup comes, engine stays armed without forcing a bad trade and auto-enters on next valid setup with Fixed SL."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.db.models import Base, UserCapitalConfig
+    from app.workers.autotrade_scheduler import (
+        IST,
+        arm_next_trade_on_setup,
+        get_or_create_scheduler_config,
+        run_trading_day_tick,
+    )
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'arm_next_test.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    weekday_morning = datetime(2026, 12, 14, 10, 35, tzinfo=IST)
+
+    no_setup_bars = [
+        {"timestamp": "2026-12-14 09:15", "open": 1000, "high": 1010, "low": 990, "close": 1000, "volume": 100000},
+        {"timestamp": "2026-12-14 09:30", "open": 1000, "high": 1004, "low": 996, "close": 1000, "volume": 100000},
+        {"timestamp": "2026-12-14 10:30", "open": 1000, "high": 1002, "low": 998, "close": 1000, "volume": 100000},
+    ]
+    valid_vwap_bars = [
+        {"timestamp": "2026-12-14 09:15", "open": 1000, "high": 1008, "low": 998, "close": 1005, "volume": 100000},
+        {"timestamp": "2026-12-14 09:30", "open": 1005, "high": 1015, "low": 1004, "close": 1012, "volume": 100000},
+        {"timestamp": "2026-12-14 09:45", "open": 1012, "high": 1020, "low": 1010, "close": 1018, "volume": 100000},
+        {"timestamp": "2026-12-14 10:00", "open": 1018, "high": 1024, "low": 1015, "close": 1022, "volume": 100000},
+        {"timestamp": "2026-12-14 10:15", "open": 1022, "high": 1026, "low": 1011, "close": 1014, "volume": 110000},
+        {"timestamp": "2026-12-14 10:35", "open": 1014, "high": 1021, "low": 1012, "close": 1019, "volume": 120000},
+    ]
+
+    async with factory() as db:
+        cfg = await get_or_create_scheduler_config(db)
+        cfg.active_mode = "PAPER"
+        cfg.require_trade_approval = True
+        cfg.use_fixed_sl = False
+        cfg.auto_trading_enabled = False
+        db.add(UserCapitalConfig(user_email="desk@apex-nse.in", saved_capital_inr=50000.0))
+        await db.commit()
+
+        # 1. Arm when NO setup matches right now -> must stay armed & NOT force a trade
+        arm_res = await arm_next_trade_on_setup(
+            db,
+            underlying="NIFTY",
+            now_ist=weekday_morning,
+            candles_by_symbol={"NIFTY 50": no_setup_bars, "SENSEX": no_setup_bars},
+            ignore_market_hours=True,
+        )
+        assert arm_res["armed"] is True
+        assert arm_res["openedNow"] is False
+        assert arm_res["status"] == "ARMED_WAITING_FOR_SETUP"
+        assert arm_res["requireTradeApproval"] is False
+        assert arm_res["useFixedSl"] is True
+
+        # 2. Next tick when valid VWAP Pullback setup triggers -> opens automatically with Fixed SL (trailing=False)
+        tick_res = await run_trading_day_tick(
+            db,
+            override_mode="PAPER",
+            now_ist=weekday_morning,
+            candles_by_symbol={"NIFTY 50": valid_vwap_bars, "SENSEX": []},
+            ignore_market_hours=True,
+        )
+        assert tick_res["openedCount"] == 1
+        assert tick_res["markets"]["NIFTY 50"]["status"] == "OPENED"
+
+        from sqlalchemy import select
+        from app.db.models import Position
+
+        pos = (await db.execute(select(Position))).scalar_one()
+        assert pos.trailing_sl_active is False
+
+    await engine.dispose()

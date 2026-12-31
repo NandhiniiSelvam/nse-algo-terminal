@@ -197,6 +197,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
   const [brokerFills, setBrokerFills] = useState<BrokerFillItem[]>([]);
   const [closingPosId, setClosingPosId] = useState<string | null>(null);
   const [approvingSetupId, setApprovingSetupId] = useState<string | null>(null);
+  const [armingSetup, setArmingSetup] = useState<boolean>(false);
   const [closeTradeMsg, setCloseTradeMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -389,7 +390,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     pollSchedulerTrades();
     const tradeTimer = window.setInterval(() => {
       pollSchedulerTrades();
-    }, 15000);
+    }, 5000);
     return () => window.clearInterval(tradeTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -542,6 +543,47 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                 </button>
                 <button
                   type="button"
+                  disabled={armingSetup}
+                  onClick={async () => {
+                    setArmingSetup(true);
+                    setCloseTradeMsg(null);
+                    try {
+                      if (isBackendConfigured()) {
+                        const armRes = await backendApi.armNextTradeOnSetup(market);
+                        setAutoDeployEnabled(true);
+                        setRequireTradeApproval(false);
+                        setUseFixedSl(true);
+                        setCloseTradeMsg(armRes.message);
+                        await fetchMarketAndChain(market, interval);
+                      } else {
+                        setAutoDeployEnabled(true);
+                        setRequireTradeApproval(false);
+                        setUseFixedSl(true);
+                        setCloseTradeMsg(
+                          `Armed for ${market}: will auto-take the next valid setup with Fixed SL.`
+                        );
+                      }
+                    } catch (err) {
+                      setCloseTradeMsg(err instanceof Error ? err.message : 'Unable to arm auto-setup execution.');
+                    } finally {
+                      setArmingSetup(false);
+                    }
+                  }}
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+                    autoDeployEnabled && !requireTradeApproval
+                      ? 'border-emerald-500/50 bg-emerald-600/25 text-emerald-200'
+                      : 'border-cyan-500/50 bg-cyan-600 text-white hover:bg-cyan-500'
+                  }`}
+                  title="Instruct the bot to automatically buy as soon as Strategy 1 or 2 matches and close at Fixed SL"
+                >
+                  {armingSetup
+                    ? 'Scanning & Arming...'
+                    : autoDeployEnabled && !requireTradeApproval
+                      ? 'Armed: Auto-Take Next Setup (Fixed SL)'
+                      : 'Take Trade If Setup Comes (Fixed SL)'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     const nextApproval = !requireTradeApproval;
                     setRequireTradeApproval(nextApproval);
@@ -614,6 +656,13 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                 }`}
               >
                 {balanceNotice.msg}
+              </div>
+            )}
+
+            {autoDeployEnabled && !requireTradeApproval && (
+              <div className="mt-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+                <strong>Armed on {market}:</strong> As soon as Strategy 1 or 2 matches a valid setup, the bot will buy
+                automatically and close at <strong>{useFixedSl ? 'Fixed SL' : 'Trailing SL'}</strong>.
               </div>
             )}
 

@@ -408,6 +408,20 @@ export const backendApi = {
       `/autotrade/scheduler/setups/${encodeURIComponent(setupId)}/reject`,
       { method: 'POST' }
     ),
+  armNextTradeOnSetup: (underlying?: 'NIFTY' | 'SENSEX') =>
+    request<{
+      armed: boolean;
+      autoTradingEnabled: boolean;
+      requireTradeApproval: boolean;
+      useFixedSl: boolean;
+      openedNow: boolean;
+      openedCount: number;
+      status: string;
+      message: string;
+    }>('/autotrade/scheduler/arm-next-trade', {
+      method: 'POST',
+      body: JSON.stringify({ underlying: underlying ?? null }),
+    }),
   triggerSchedulerTick: (mode?: 'DEMO' | 'PAPER' | 'LIVE') =>
     request<unknown>(`/autotrade/scheduler/tick${mode ? `?mode=${mode}` : ''}`, { method: 'POST' }),
   closeSchedulerPosition: (positionId: string) =>

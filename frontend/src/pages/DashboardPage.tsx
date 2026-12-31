@@ -398,6 +398,7 @@ export const DashboardPage: React.FC = () => {
   } | null>(null);
   const [closingPosId, setClosingPosId] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [armingSetup, setArmingSetup] = useState<boolean>(false);
   const [closeNotice, setCloseNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [niftyTick, setNiftyTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
   const [sensexTick, setSensexTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
@@ -514,6 +515,42 @@ export const DashboardPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={armingSetup}
+            onClick={async () => {
+              setArmingSetup(true);
+              setCloseNotice(null);
+              try {
+                if (isBackendConfigured()) {
+                  const res = await backendApi.armNextTradeOnSetup();
+                  setAutoTradingEnabled(true);
+                  setRequireApproval(false);
+                  setUseFixedSl(true);
+                  setCloseNotice({ ok: true, msg: res.message });
+                  await loadSchedulerTrades();
+                }
+              } catch (err) {
+                setCloseNotice({
+                  ok: false,
+                  msg: err instanceof Error ? err.message : 'Unable to arm next setup auto-entry.',
+                });
+              } finally {
+                setArmingSetup(false);
+              }
+            }}
+            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+              autoTradingEnabled && !requireApproval
+                ? 'border-emerald-500/50 bg-emerald-600/25 text-emerald-200'
+                : 'border-cyan-500/50 bg-cyan-600 text-white hover:bg-cyan-500'
+            }`}
+          >
+            {armingSetup
+              ? 'Scanning...'
+              : autoTradingEnabled && !requireApproval
+                ? 'Armed: Auto-Take Next Setup (Fixed SL)'
+                : 'Take Trade If Setup Comes (Fixed SL)'}
+          </button>
           <button
             type="button"
             onClick={() => {
