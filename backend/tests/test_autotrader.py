@@ -1002,3 +1002,149 @@ async def test_approve_market_signal_opens_and_closes_strictly_on_target_or_sl(t
         assert tr.exit_reason == "TARGET_HIT"
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_approve_overrides_zero_remaining_risk_budget_and_closes_only_on_sl_or_target(monkeypatch, tmp_path):
+    """Manual Approve & Take Trade succeeds even with remaining budget ₹0 and 65-qty lot, and exits strictly at Target/SL."""
+    from datetime import datetime
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.api.v1.risk import get_or_create_today_risk
+    from app.broker.scrip_master import scrip_master
+    from app.broker.smartapi_client import smartapi_client
+    from app.core.security import encrypt_secret
+    from app.db.models import Base, BrokerCredential, Position, Trade, User, UserCapitalConfig
+    from app.workers.autotrade_scheduler import (
+        IST,
+        execute_approved_market_signal,
+        get_or_create_scheduler_config,
+        run_trading_day_tick,
+    )
+
+    scrip_master.load_records(
+        [
+            {
+                "exch_seg": "NFO",
+                "name": "NIFTY",
+                "instrumenttype": "OPTIDX",
+                "symbol": "NIFTY31DEC2625200CE",
+                "token": "61001",
+                "strike": "2520000.000000",
+                "expiry": "31DEC2026",
+                "lotsize": "65",
+            }
+        ],
+        source="TEST_65",
+    )
+    smartapi_client.session.connected = True
+    smartapi_client.session.jwt_token = "mock-jwt-override"
+
+    ltp_state = {"price": 120.0}
+    placed_orders = []
+
+    async def mock_fetch_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+        return ltp_state["price"]
+
+    async def mock_place_order(api_key: str, payload: dict):
+        placed_orders.append(payload)
+        return {"status": True, "data": {"orderid": f"OVR-{len(placed_orders)}"}}
+
+    async def mock_order_book(api_key: str):
+        return [{"orderid": "OVR-1", "status": "complete", "averageprice": "120.0", "text": ""}]
+
+    async def mock_cancel_order(api_key: str, order_id: str, variety: str = "STOPLOSS"):
+        return {"status": True}
+
+    async def mock_positions(api_key: str):
+        return []
+
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
+    monkeypatch.setattr(smartapi_client, "place_order", mock_place_order)
+    monkeypatch.setattr(smartapi_client, "fetch_order_book", mock_order_book)
+    monkeypatch.setattr(smartapi_client, "cancel_order", mock_cancel_order)
+    monkeypatch.setattr(smartapi_client, "fetch_positions", mock_positions)
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'manual_override_65.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    weekday_day = datetime(2026, 12, 31, 13, 25, tzinfo=IST)
+    breakout_bars = [
+        {"timestamp": "2026-12-31 09:15", "open": 25200, "high": 25210, "low": 25190, "close": 25205, "volume": 100000},
+        {"timestamp": "2026-12-31 09:45", "open": 25205, "high": 25212, "low": 25195, "close": 25208, "volume": 100000},
+        {"timestamp": "2026-12-31 10:15", "open": 25208, "high": 25215, "low": 25198, "close": 25210, "volume": 100000},
+        {"timestamp": "2026-12-31 10:30", "open": 25210, "high": 25216, "low": 25202, "close": 25214, "volume": 110000},
+        {"timestamp": "2026-12-31 13:20", "open": 25214, "high": 25220, "low": 25212, "close": 25216.8, "volume": 125000},
+    ]
+
+    try:
+        async with factory() as db:
+            cfg = await get_or_create_scheduler_config(db)
+            cfg.active_mode = "LIVE"
+            u = User(email="desk@apex-nse.in", password_hash="x", role="operator", is_active=True)
+            db.add(u)
+            await db.flush()
+            db.add(
+                BrokerCredential(
+                    user_id=u.id,
+                    client_code_enc=encrypt_secret("A12345"),
+                    api_key_enc=encrypt_secret("test-api-key"),
+                    pin_enc=encrypt_secret("1234"),
+                    totp_secret_enc=encrypt_secret("JBSWY3DPEHPK3PXP"),
+                    static_ipv4="13.127.24.29",
+                )
+            )
+            db.add(UserCapitalConfig(user_email="desk@apex-nse.in", saved_capital_inr=10000.0))
+            risk = await get_or_create_today_risk(db, "LIVE")
+            risk.realized_pnl_inr = -800.0
+            risk.emergency_shutdown_active = True
+            risk.daily_trades_count = 2
+            await db.commit()
+
+            opened = await execute_approved_market_signal(
+                db,
+                symbol="NIFTY 50",
+                timeframe="5m",
+                now_ist=weekday_day,
+                candles_override=breakout_bars,
+                ignore_market_hours=True,
+            )
+            assert opened["status"] == "OPENED"
+            assert opened["quantity"] == 65
+            assert opened["stopLoss"] == 102.0  # 120 - 18 (15% of 120)
+            assert opened["target"] == 156.0  # 120 + 18*2.0 (1:2 RR)
+
+            # Mid-trade small fluctuation: must stay OPEN despite prior -₹800 daily loss
+            ltp_state["price"] = 115.0
+            mid_tick = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_day,
+                candles_by_symbol={"NIFTY 50": breakout_bars, "SENSEX": []},
+                ignore_market_hours=True,
+            )
+            assert mid_tick["closedCount"] == 0
+            assert (await db.execute(select(Position))).scalar_one() is not None
+
+            # Hits SL -> closes strictly as SL_HIT
+            ltp_state["price"] = 101.0
+            sl_tick = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_day,
+                candles_by_symbol={"NIFTY 50": breakout_bars, "SENSEX": []},
+                ignore_market_hours=True,
+            )
+            assert sl_tick["closedCount"] == 1
+            assert sl_tick["markets"]["NIFTY 50"]["exitReason"] == "SL_HIT"
+            assert (await db.execute(select(Trade))).scalar_one().exit_reason == "SL_HIT"
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        scrip_master.load_records([], source="UNLOADED")
+        await engine.dispose()

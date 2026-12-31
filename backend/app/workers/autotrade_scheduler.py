@@ -513,6 +513,7 @@ async def _place_and_record_entry(
     dup_hash: str,
     use_fixed_sl: bool,
     risk: Any,
+    manual_risk_override: bool = False,
 ) -> Dict[str, Any]:
     """Places LIVE Angel One entry + Fixed STOPLOSS_LIMIT (or PAPER/DEMO fill) and records Order & Position."""
     broker_verified = False
@@ -600,6 +601,8 @@ async def _place_and_record_entry(
             "strike": contract.get("strike", 0.0),
             "slOrderId": sl_order_id,
         }
+
+    order_meta_json["manualRiskOverride"] = manual_risk_override
 
     strat_id = "strat-vwap-pullback" if strategy_name == "VWAP Pullback" else "strat-1h-breakout"
     db.add(
@@ -690,10 +693,6 @@ async def approve_pending_setup(db: AsyncSession, setup_id: str) -> Dict[str, An
         sched_cfg = await get_or_create_scheduler_config(db)
         mode = setup.execution_env
         risk = await get_or_create_today_risk(db, mode)  # type: ignore[arg-type]
-        if risk.emergency_shutdown_active:
-            raise RuntimeError("Daily ₹800 loss limit active — trading paused.")
-        if risk.daily_trades_count >= risk.daily_trade_limit:
-            raise RuntimeError(f"Daily trade limit ({risk.daily_trade_limit}/day) reached.")
 
         existing_pos = await db.execute(
             select(Position).where(Position.execution_env == mode, Position.underlying == setup.underlying)
@@ -758,8 +757,9 @@ async def approve_pending_setup(db: AsyncSession, setup_id: str) -> Dict[str, An
             lots=setup.lots,
             planned_risk=setup.planned_risk_inr,
             dup_hash=setup.dup_hash,
-            use_fixed_sl=sched_cfg.use_fixed_sl,
+            use_fixed_sl=True,
             risk=risk,
+            manual_risk_override=True,
         )
         if outcome["status"] != "OPENED":
             setup.status = "EXPIRED"
@@ -1312,6 +1312,7 @@ async def run_trading_day_tick(
 
                 exit_reason: Optional[str] = None
                 exit_price = mark_price
+                is_manual_override = bool((open_pos.greeks_json or {}).get("manualRiskOverride"))
                 if broker_already_flat:
                     exit_reason = "SL_HIT" if mark_price <= open_pos.stop_loss_price else "BROKER_CLOSED_SYNC"
                     exit_price = mark_price
@@ -1328,7 +1329,7 @@ async def run_trading_day_tick(
                 elif hhmm_ist >= "15:15":
                     exit_reason = "AUTO_SQUARE_OFF_315PM"
                     exit_price = mark_price
-                elif (risk.realized_pnl_inr + pnl) <= -risk.daily_max_loss_inr:
+                elif (not is_manual_override) and (risk.realized_pnl_inr + pnl) <= -risk.daily_max_loss_inr:
                     exit_reason = "DAILY_MAX_LOSS_GUARD"
                     exit_price = mark_price
                     risk.emergency_shutdown_active = True
@@ -1740,10 +1741,6 @@ async def execute_approved_market_signal(
         meta = SYMBOL_REGISTRY[symbol]
 
         risk = await get_or_create_today_risk(db, mode)  # type: ignore[arg-type]
-        if risk.emergency_shutdown_active:
-            raise RuntimeError("Daily ₹800 loss limit active — trading paused for today.")
-        if risk.daily_trades_count >= risk.daily_trade_limit:
-            raise RuntimeError(f"Daily trade limit ({risk.daily_trade_limit}/day) reached.")
 
         existing_pos = await db.execute(
             select(Position).where(Position.execution_env == mode, Position.underlying == underlying_key)
@@ -1854,15 +1851,9 @@ async def execute_approved_market_signal(
             cost_one_lot = round(opt_ltp * lotsize, 2)
             if opt_ltp <= 0 or cost_one_lot > saved_capital:
                 raise RuntimeError(f"1 lot of {contract['symbol']} costs ₹{cost_one_lot:,.2f} (> capital ₹{saved_capital:,.2f}).")
-            rem_daily_budget = max(0.0, risk.daily_max_loss_inr + min(0.0, risk.realized_pnl_inr))
-            effective_risk_budget = min(result["risk_per_trade"], rem_daily_budget)
-            max_affordable_sl_pts = round(effective_risk_budget / lotsize, 2)
-            if max_affordable_sl_pts < 2.0:
-                raise RuntimeError(
-                    f"Remaining risk budget ₹{effective_risk_budget:,.2f} allows < ₹2.00 option SL on 1 lot ({lotsize} qty)."
-                )
-            sl_pts = round(min(max_affordable_sl_pts, max(2.0, opt_ltp * 0.15)), 2)
-            lots = min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_risk_budget // (sl_pts * lotsize))))
+            # Manual approval intentionally allows taking 1 lot even if risk exceeds 2% or remaining daily cap
+            sl_pts = _round_tick(max(5.0, min(max(0.05, opt_ltp - 0.05), round(opt_ltp * 0.15, 2))))
+            lots = 1
             order_qty = lots * lotsize
             order_entry = opt_ltp
             order_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
@@ -1891,6 +1882,7 @@ async def execute_approved_market_signal(
             dup_hash=dup_hash,
             use_fixed_sl=True,
             risk=risk,
+            manual_risk_override=True,
         )
         if outcome["status"] != "OPENED":
             raise RuntimeError(outcome.get("detail") or outcome["status"])
