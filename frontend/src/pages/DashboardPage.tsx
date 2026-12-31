@@ -668,7 +668,8 @@ export const DashboardPage: React.FC = () => {
   const realized = brokerSummary ? brokerSummary.totalRealizedInr : closedTrades.reduce((acc, t) => acc + t.pnl, 0);
   const unrealized = brokerSummary ? brokerSummary.totalUnrealizedInr : openTrades.reduce((acc, t) => acc + t.pnl, 0);
   const netPnl = brokerSummary ? brokerSummary.totalNetPnlInr : realized + unrealized;
-  const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
+  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+  const threePctTarget = Number((savedCapitalInr * 0.03).toFixed(2));
   const dailyBudgetRemaining = Math.max(0, riskState.dailyMaxLossInr + Math.min(0, netPnl));
 
   const isSensexTrade = (t: { symbol: string; underlying?: string }) =>
@@ -844,7 +845,8 @@ export const DashboardPage: React.FC = () => {
             </div>
           )}
           <p className="mt-2 text-xs text-slate-400">
-            2% risk: <strong className="text-slate-200">₹{twoPctRisk.toLocaleString('en-IN')}</strong> · Max 2/day ·{' '}
+            1% risk: <strong className="text-slate-200">₹{onePctRisk.toLocaleString('en-IN')}</strong> · 3% target:{' '}
+            <strong className="text-emerald-300">₹{threePctTarget.toLocaleString('en-IN')}</strong> (1:3) ·{' '}
             <span className={meetsStrategyRequirement ? 'text-emerald-400' : 'text-amber-400'}>
               {meetsStrategyRequirement
                 ? `Meets ₹${requiredCapitalInr.toLocaleString('en-IN')} min`

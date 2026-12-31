@@ -213,7 +213,8 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     }
   }, [fixedMarket, market]);
 
-  const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
+  const onePctRisk = Number((savedCapitalInr * 0.01).toFixed(2));
+  const threePctTarget = Number((savedCapitalInr * 0.03).toFixed(2));
 
   const applySchedulerSnapshot = (sched: SchedulerStatusResponse, persistCache = true) => {
     setAutoDeployEnabled(sched.autoTradingEnabled);
@@ -559,8 +560,9 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                 <div>
                   <h2 className="text-sm font-bold text-slate-100">Deployed Strategies</h2>
                   <p className="text-xs text-slate-400">
-                    Capital: ₹{savedCapitalInr.toLocaleString('en-IN')} (2% risk ₹{twoPctRisk.toLocaleString('en-IN')} · max 2/day) ·
-                    Required: ₹{requiredCapitalInr.toLocaleString('en-IN')}
+                    Capital: ₹{savedCapitalInr.toLocaleString('en-IN')} (1% risk ₹{onePctRisk.toLocaleString('en-IN')} ·
+                    3% target ₹{threePctTarget.toLocaleString('en-IN')} · 1:3 RR) · Required: ₹
+                    {requiredCapitalInr.toLocaleString('en-IN')}
                   </p>
                 </div>
               </div>
@@ -747,7 +749,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                   />
                 </div>
                 <p className="mt-1.5 text-xs text-slate-400">
-                  9:45 – 11:30 AM · Auto Trailing Stop-Loss · 2.5× target
+                  9:45 – 11:30 AM · Fixed Stop-Loss (1% risk) · 3× target (3% profit)
                 </p>
               </div>
 
@@ -764,7 +766,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                   />
                 </div>
                 <p className="mt-1.5 text-xs text-slate-400">
-                  10:15 AM – 3:15 PM · Fixed 15 pt Stop-Loss &amp; 30 pt Target
+                  10:15 AM – 3:15 PM · Fixed 15 pt Stop-Loss &amp; 45 pt Target (1:3)
                 </p>
               </div>
             </div>

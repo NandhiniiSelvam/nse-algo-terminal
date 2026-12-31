@@ -94,12 +94,12 @@ async def get_saved_capital(db: AsyncSession = Depends(get_db)) -> dict:
     cfg = await _get_or_create_capital(db, email)
     s1_min, s2_min = await get_strategy_min_capitals(db)
     min_req = min(s1_min, s2_min)
-    risk_2pct = round(cfg.saved_capital_inr * 0.02, 2)
+    risk_1pct = round(cfg.saved_capital_inr * 0.01, 2)
     return {
         "user_email": cfg.user_email,
         "saved_capital_inr": cfg.saved_capital_inr,
-        "risk_per_trade_inr": risk_2pct,
-        "risk_per_trade_1pct_inr": risk_2pct,
+        "risk_per_trade_inr": risk_1pct,
+        "risk_per_trade_1pct_inr": risk_1pct,
         "required_capital_inr": min_req,
         "meets_strategy_requirement": cfg.saved_capital_inr >= min_req,
         "updated_at": cfg.updated_at.isoformat(),
@@ -128,12 +128,12 @@ async def update_saved_capital(
     )
     await db.commit()
     await db.refresh(cfg)
-    risk_2pct = round(cfg.saved_capital_inr * 0.02, 2)
+    risk_1pct = round(cfg.saved_capital_inr * 0.01, 2)
     return {
         "user_email": cfg.user_email,
         "saved_capital_inr": cfg.saved_capital_inr,
-        "risk_per_trade_inr": risk_2pct,
-        "risk_per_trade_1pct_inr": risk_2pct,
+        "risk_per_trade_inr": risk_1pct,
+        "risk_per_trade_1pct_inr": risk_1pct,
         "required_capital_inr": min_req,
         "meets_strategy_requirement": cfg.saved_capital_inr >= min_req,
         "updated_at": cfg.updated_at.isoformat(),
@@ -189,13 +189,13 @@ async def fetch_broker_balance(
     )
     await db.commit()
     await db.refresh(cfg)
-    risk_2pct = round(cfg.saved_capital_inr * 0.02, 2)
+    risk_1pct = round(cfg.saved_capital_inr * 0.01, 2)
     return {
         "connected": True,
         "fetchedBalanceInr": fetched_balance,
         "saved_capital_inr": cfg.saved_capital_inr,
-        "risk_per_trade_inr": risk_2pct,
-        "risk_per_trade_1pct_inr": risk_2pct,
+        "risk_per_trade_inr": risk_1pct,
+        "risk_per_trade_1pct_inr": risk_1pct,
         "required_capital_inr": min_req,
         "meets_strategy_requirement": cfg.saved_capital_inr >= min_req,
         "updated_at": cfg.updated_at.isoformat(),

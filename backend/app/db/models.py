@@ -93,9 +93,9 @@ class DailyRiskState(Base):
     execution_env: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # DEMO | PAPER | LIVE
 
     daily_max_loss_inr: Mapped[float] = mapped_column(Float, default=800.0, nullable=False)
-    initial_risk_per_trade_inr: Mapped[float] = mapped_column(Float, default=200.0, nullable=False)
-    max_concurrent_planned_risk_inr: Mapped[float] = mapped_column(Float, default=400.0, nullable=False)
-    remaining_risk_reserve_inr: Mapped[float] = mapped_column(Float, default=400.0, nullable=False)
+    initial_risk_per_trade_inr: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
+    max_concurrent_planned_risk_inr: Mapped[float] = mapped_column(Float, default=200.0, nullable=False)
+    remaining_risk_reserve_inr: Mapped[float] = mapped_column(Float, default=600.0, nullable=False)
 
     realized_pnl_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     unrealized_pnl_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

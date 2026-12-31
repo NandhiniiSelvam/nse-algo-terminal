@@ -711,7 +711,7 @@ async def approve_pending_setup(db: AsyncSession, setup_id: str) -> Dict[str, An
         sl_px = setup.fixed_sl
         target_px = setup.target_price
         sl_pts = round(max(2.0, abs(entry_px - sl_px)), 2)
-        rr = 2.5 if setup.strategy_name == "VWAP Pullback" else 2.0
+        rr = 3.0
         qty = setup.quantity
 
         if mode == "LIVE":
@@ -1449,7 +1449,7 @@ async def run_trading_day_tick(
             order_lots = 1
             order_planned_risk = result["risk_per_trade"]
             sl_pts = round(max(2.0, abs(order_entry - order_sl)), 2)
-            rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
+            rr = 3.0
 
             if mode == "LIVE":
                 if not (live_api_key and smartapi_client.session.connected):
@@ -1866,7 +1866,7 @@ async def execute_approved_market_signal(
         order_lots = 1
         order_planned_risk = result["risk_per_trade"]
         sl_pts = round(max(2.0, abs(order_entry - order_sl)), 2)
-        rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
+        rr = 3.0
 
         if mode == "LIVE":
             if scrip_master.load_from_cache_if_empty() == 0:

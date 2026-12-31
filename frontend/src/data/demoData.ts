@@ -47,7 +47,7 @@ export const INITIAL_STRATEGIES: Strategy[] = [
     marginRequiredInr: 5000,
     riskPerTradeInr: 100,
     stopLossConfig: 'Just beyond VWAP (SL distance <= 1% saved capital)',
-    targetConfig: 'SL distance × 2.5 (Dynamic VWAP SL/Target modify)',
+    targetConfig: 'SL distance × 3.0 (1:3 Risk-Reward)',
     maxOpenPositions: 1,
     suitableRegimes: ['TRENDING_BULLISH', 'TRENDING_BEARISH'],
     rules: {
@@ -60,7 +60,7 @@ export const INITIAL_STRATEGIES: Strategy[] = [
       ],
       exitConditions: [
         'SL placed just beyond VWAP (SL distance must not exceed 1% of saved capital)',
-        'Target = SL × 2.5 | Quantity = Risk ÷ SL distance',
+        'Target = SL × 3.0 (1:3 RR) | Quantity = Risk ÷ SL distance',
         'Dynamic SL/Target modification via Angel One API; auto square-off at 3:15 PM',
       ],
       instrumentSelection: 'NIFTY 50 (NFO Lot 75) & SENSEX (BFO Lot 20)',
@@ -91,7 +91,7 @@ export const INITIAL_STRATEGIES: Strategy[] = [
     isCoreSlot: true,
     rulesConfigured: true,
     description:
-      'Secondary Strategy for NIFTY 50 & SENSEX (Failover when Strategy 1 gives no valid trade): Marks 9:15–10:15 AM High/Low/Close, requires EMA5 > EMA12 & RSI > 50 (Buy) or EMA5 < EMA12 & RSI < 50 (Sell), Fixed SL = 15 pts, Fixed Target = 30 pts (1:2 RR).',
+      'Secondary Strategy for NIFTY 50 & SENSEX (Failover when Strategy 1 gives no valid trade): Marks 9:15–10:15 AM High/Low/Close, requires EMA5 > EMA12 & RSI > 50 (Buy) or EMA5 < EMA12 & RSI < 50 (Sell), Fixed SL = 15 pts, Fixed Target = 45 pts (1:3 RR).',
     segment: 'NIFTY_OPTIONS',
     status: 'PAPER',
     executionMode: 'PAPER',
@@ -99,7 +99,7 @@ export const INITIAL_STRATEGIES: Strategy[] = [
     marginRequiredInr: 5000,
     riskPerTradeInr: 100,
     stopLossConfig: 'Fixed SL = 15 points',
-    targetConfig: 'Fixed Target = 30 points (1:2 Risk-Reward)',
+    targetConfig: 'Fixed Target = 45 points (1:3 Risk-Reward)',
     maxOpenPositions: 1,
     suitableRegimes: ['TRENDING_BULLISH', 'TRENDING_BEARISH', 'VOLATILITY_EXPANSION'],
     rules: {

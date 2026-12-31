@@ -20,7 +20,8 @@ logger = logging.getLogger("apex.autotrader")
 
 MIN_DAILY_TURNOVER_INR = 500_000_000.0  # ₹50 Crore
 DEFAULT_STRATEGY_MIN_CAPITAL_INR = 10_000.0
-DEFAULT_RISK_PCT = 0.02  # 2% risk per trade (₹200 on ₹10,000 -> ₹10/unit SL on 1 SENSEX lot)
+DEFAULT_RISK_PCT = 0.01  # 1% risk per trade (₹100 on ₹10,000)
+DEFAULT_REWARD_RATIO = 3.0  # 1:3 Risk-Reward (1% risk -> 3% profit = ₹300 on ₹10,000)
 ALLOWED_MARKETS = {"NIFTY 50", "NIFTY", "SENSEX"}
 
 
@@ -93,7 +94,7 @@ def _evaluate_vwap_pullback(
 ) -> Dict[str, Any]:
     logs: List[str] = []
     risk_per_trade = round(saved_capital * DEFAULT_RISK_PCT, 2)
-    logs.append(f"[Strategy 1: VWAP Pullback] Using saved capital ₹{saved_capital:,.2f}; 2% risk_per_trade = ₹{risk_per_trade:,.2f}.")
+    logs.append(f"[Strategy 1: VWAP Pullback] Using saved capital ₹{saved_capital:,.2f}; 1% risk_per_trade = ₹{risk_per_trade:,.2f} (1:3 RR target).")
 
     if saved_capital < min_required_capital:
         logs.append(
@@ -177,7 +178,7 @@ def _evaluate_vwap_pullback(
         return {"valid": False, "logs": logs}
 
     if sl_distance > risk_per_trade:
-        logs.append(f"[VWAP Risk] SL distance {sl_distance} exceeds 2% risk_per_trade ₹{risk_per_trade} -> FAILOVER.")
+        logs.append(f"[VWAP Risk] SL distance {sl_distance} exceeds 1% risk_per_trade ₹{risk_per_trade} -> FAILOVER.")
         return {"valid": False, "logs": logs}
 
     quantity = int(math.floor(risk_per_trade / sl_distance))
@@ -188,12 +189,12 @@ def _evaluate_vwap_pullback(
         logs.append(f"[VWAP Sizing] Quantity=0 for capital ₹{saved_capital:,.2f} and SL dist {sl_distance} -> FAILOVER.")
         return {"valid": False, "logs": logs}
 
-    target_distance = round(sl_distance * 2.5, 2)
+    target_distance = round(sl_distance * DEFAULT_REWARD_RATIO, 2)
     target = round(entry_price + target_distance, 2) if direction == "BUY" else round(max(0.05, entry_price - target_distance), 2)
 
     logs.append(
         f"[VWAP Confirmed] {symbol} {direction} @ ₹{entry_price} | VWAP=₹{vwap_now} | Vol {latest.volume:,.0f} > Avg {avg_vol_20:,.0f} | "
-        f"SL=₹{stop_loss} (dist={sl_distance}) | Target=₹{target} (2.5x) | Qty={quantity}"
+        f"SL=₹{stop_loss} (dist={sl_distance}) | Target=₹{target} (1:3 RR) | Qty={quantity}"
     )
     return {
         "valid": True,
@@ -217,7 +218,7 @@ def _evaluate_one_hour_breakout(
 ) -> Dict[str, Any]:
     logs: List[str] = []
     risk_per_trade = round(saved_capital * DEFAULT_RISK_PCT, 2)
-    logs.append(f"[Strategy 2: 1-Hour Breakout] Failover active. Saved capital=₹{saved_capital:,.2f}, 2% risk=₹{risk_per_trade:,.2f}.")
+    logs.append(f"[Strategy 2: 1-Hour Breakout] Failover active. Saved capital=₹{saved_capital:,.2f}, 1% risk=₹{risk_per_trade:,.2f} (1:3 RR).")
 
     if saved_capital < min_required_capital:
         logs.append(
@@ -278,7 +279,7 @@ def _evaluate_one_hour_breakout(
 
     entry_price = round(latest.close, 2)
     fixed_sl_pts = 15.0
-    fixed_target_pts = 30.0
+    fixed_target_pts = 45.0
     stop_loss = round(entry_price - fixed_sl_pts, 2) if direction == "BUY" else round(entry_price + fixed_sl_pts, 2)
     target = round(entry_price + fixed_target_pts, 2) if direction == "BUY" else round(max(0.05, entry_price - fixed_target_pts), 2)
 
@@ -290,7 +291,7 @@ def _evaluate_one_hour_breakout(
         return {"valid": False, "logs": logs}
 
     logs.append(
-        f"[1H Breakout Confirmed] {symbol} {direction} @ ₹{entry_price} | Fixed SL=₹{stop_loss} (-15 pts) | Fixed Target=₹{target} (+30 pts, 1:2 RR) | Qty={quantity}"
+        f"[1H Breakout Confirmed] {symbol} {direction} @ ₹{entry_price} | Fixed SL=₹{stop_loss} (-15 pts) | Fixed Target=₹{target} (+45 pts, 1:3 RR) | Qty={quantity}"
     )
     return {
         "valid": True,

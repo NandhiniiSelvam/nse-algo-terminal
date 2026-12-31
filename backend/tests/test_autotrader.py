@@ -78,12 +78,12 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
         assert blocked.json()["trade_valid"] is False
         assert blocked.json()["capital_requirement_met"] is False
 
-        # Update capital to 200,000 (meets requirement) -> Strategy 1 executes (2% risk = ₹4,000)
+        # Update capital to 200,000 (meets requirement) -> Strategy 1 executes (1% risk = ₹2,000)
         cap1 = await client.put("/api/v1/autotrade/capital", json={"saved_capital_inr": 200000.0}, headers=headers)
         assert cap1.status_code == 200
         assert cap1.json()["saved_capital_inr"] == 200000.0
-        assert cap1.json()["risk_per_trade_inr"] == 4000.0
-        assert cap1.json()["risk_per_trade_1pct_inr"] == 4000.0
+        assert cap1.json()["risk_per_trade_inr"] == 2000.0
+        assert cap1.json()["risk_per_trade_1pct_inr"] == 2000.0
         assert cap1.json()["meets_strategy_requirement"] is True
 
         # 2. Run autotrader on NIFTY 50 -> must use updated 200,000 capital and select Strategy 1 (VWAP Pullback)
@@ -101,7 +101,7 @@ async def test_capital_persistence_and_strategy1_vwap_pullback():
         data = res.json()
         assert data["capital"] == 200000.0
         assert data["strategy_used"] == "VWAP Pullback"
-        assert data["risk_per_trade"] == 4000.0
+        assert data["risk_per_trade"] == 2000.0
         assert data["direction"] == "BUY"
         assert data["trade_valid"] is True
         assert data["failover_triggered"] is False
@@ -142,7 +142,7 @@ async def test_failover_to_1h_breakout_and_no_valid_trade_today():
         assert d2["trade_valid"] is True
         assert d2["direction"] == "BUY"
         assert d2["stop_loss"] == round(d2["entry_price"] - 15.0, 2)
-        assert d2["target"] == round(d2["entry_price"] + 30.0, 2)
+        assert d2["target"] == round(d2["entry_price"] + 45.0, 2)
 
         # 2. Both fail (news event blocks S1, price inside 1h range blocks S2) -> "No valid trade today"
         flat_candles = [
@@ -1117,7 +1117,7 @@ async def test_manual_approve_overrides_zero_remaining_risk_budget_and_closes_on
             assert opened["status"] == "OPENED"
             assert opened["quantity"] == 65
             assert opened["stopLoss"] == 102.0  # 120 - 18 (15% of 120)
-            assert opened["target"] == 156.0  # 120 + 18*2.0 (1:2 RR)
+            assert opened["target"] == 174.0  # 120 + 18*3.0 (1:3 RR)
 
             # Mid-trade small fluctuation: must stay OPEN despite prior -₹800 daily loss
             ltp_state["price"] = 115.0

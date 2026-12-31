@@ -19,9 +19,9 @@ class Settings(BaseSettings):
 
     # Centralized ₹800 Risk Budget defaults
     CENTRAL_DAILY_MAX_LOSS_INR: float = 800.0
-    INITIAL_RISK_PER_TRADE_INR: float = 200.0
-    MAX_CONCURRENT_RISK_INR: float = 400.0
-    REMAINING_RISK_RESERVE_INR: float = 400.0
+    INITIAL_RISK_PER_TRADE_INR: float = 100.0
+    MAX_CONCURRENT_RISK_INR: float = 200.0
+    REMAINING_RISK_RESERVE_INR: float = 600.0
     ALLOW_NAKED_OPTION_SELLING: bool = False
 
     # Server & Security

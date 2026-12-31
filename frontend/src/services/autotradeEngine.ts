@@ -49,7 +49,7 @@ export function runClientAutotradeEngine(params: {
   minRequiredCapital?: number;
 }): AutotradeResult {
   const { symbol, savedCapital, candles, dailyTurnoverCr, majorNewsEvent, mode, minRequiredCapital = 10000 } = params;
-  const riskPerTrade = Number((savedCapital * 0.02).toFixed(2));
+  const riskPerTrade = Number((savedCapital * 0.01).toFixed(2));
   const normSym = symbol.toUpperCase().trim();
   if (normSym !== 'NIFTY 50' && normSym !== 'NIFTY' && normSym !== 'SENSEX') {
     return {
@@ -70,7 +70,7 @@ export function runClientAutotradeEngine(params: {
     };
   }
   const logs: string[] = [`Market: ${symbol} | Retrieved latest saved capital: ₹${savedCapital.toLocaleString('en-IN')}.`];
-  logs.push(`[Strategy 1: VWAP Pullback] Risk per trade (2%) = ₹${riskPerTrade.toLocaleString('en-IN')}.`);
+  logs.push(`[Strategy 1: VWAP Pullback] Risk per trade (1%) = ₹${riskPerTrade.toLocaleString('en-IN')} (1:3 RR).`);
 
   if (savedCapital < minRequiredCapital) {
     const msg = `Capital ₹${savedCapital.toLocaleString('en-IN')} below strategy requirement (₹${minRequiredCapital.toLocaleString('en-IN')}) — no trade taken.`;
@@ -140,8 +140,8 @@ export function runClientAutotradeEngine(params: {
           if (qty <= 0) {
             s1FailReason = 'Calculated quantity is 0 for current saved capital.';
           } else {
-            const target = Number((direction === 'BUY' ? latest.close + slDist * 2.5 : Math.max(0.05, latest.close - slDist * 2.5)).toFixed(2));
-            logs.push(`[VWAP Confirmed] ${symbol} ${direction} @ ₹${latest.close} | VWAP=₹${vwapNow} | SL=₹${sl} | Target=₹${target} (2.5x) | Qty=${qty}`);
+            const target = Number((direction === 'BUY' ? latest.close + slDist * 3 : Math.max(0.05, latest.close - slDist * 3)).toFixed(2));
+            logs.push(`[VWAP Confirmed] ${symbol} ${direction} @ ₹${latest.close} | VWAP=₹${vwapNow} | SL=₹${sl} | Target=₹${target} (1:3 RR) | Qty=${qty}`);
             return {
               capital: savedCapital,
               strategy_used: 'VWAP Pullback',
@@ -223,7 +223,7 @@ export function runClientAutotradeEngine(params: {
   }
 
   const sl = Number((s2Dir === 'BUY' ? latest.close - 15 : latest.close + 15).toFixed(2));
-  const target = Number((s2Dir === 'BUY' ? latest.close + 30 : Math.max(0.05, latest.close - 30)).toFixed(2));
+  const target = Number((s2Dir === 'BUY' ? latest.close + 45 : Math.max(0.05, latest.close - 45)).toFixed(2));
   const qty = Math.min(Math.floor(riskPerTrade / 15), Math.max(1, Math.floor(savedCapital / (latest.close * 0.1))));
 
   if (qty <= 0) {

@@ -42,16 +42,16 @@ async def seed_initial_data(db: AsyncSession) -> None:
             rules_configured=True,
             description=(
                 "Strategy 1 (Primary — NIFTY & SENSEX Only): 9:45–11:30 AM VWAP pullback/retest with volume confirmation, "
-                "2% capital risk/trade (₹200 on ₹10k), SL just beyond VWAP (distance <= risk), 1:2.5 target, >= ₹50 Cr turnover, no news/gaps."
+                "1% capital risk/trade (₹100 on ₹10k), SL just beyond VWAP (distance <= risk), 1:3 target (3% profit), >= ₹50 Cr turnover, no news/gaps."
             ),
             segment="NIFTY_OPTIONS",
             status="PAPER",
             execution_mode="PAPER",
             required_capital_inr=10000,
             margin_required_inr=5000,
-            risk_per_trade_inr=200,
-            stop_loss_config="Just beyond VWAP (SL distance <= 2% saved capital)",
-            target_config="SL distance × 2.5 (Dynamic Angel One modifyOrder SL/Target)",
+            risk_per_trade_inr=100,
+            stop_loss_config="Just beyond VWAP (SL distance <= 1% saved capital)",
+            target_config="SL distance × 3.0 (1:3 Risk-Reward Target)",
             max_open_positions=1,
             suitable_regimes=["TRENDING_BULLISH", "TRENDING_BEARISH"],
             rules_json={
@@ -63,8 +63,8 @@ async def seed_initial_data(db: AsyncSession) -> None:
                     "Filters: Daily turnover >= ₹50 Crore, avoid major news events, skip sudden spikes/gaps",
                 ],
                 "exitConditions": [
-                    "SL placed just beyond VWAP (must not exceed 2% of saved capital)",
-                    "Target = SL × 2.5 (dynamic SL/Target modifyOrder supported)",
+                    "SL placed just beyond VWAP (must not exceed 1% of saved capital)",
+                    "Target = SL × 3.0 (1:3 RR -> 3% profit on 1% risk)",
                     "Auto square-off at 3:15 PM IST; fails over to Strategy 2 on any rejection",
                 ],
                 "instrumentSelection": "NIFTY 50 (NFO) & SENSEX (BFO) Only",
@@ -82,16 +82,16 @@ async def seed_initial_data(db: AsyncSession) -> None:
             rules_configured=True,
             description=(
                 "Strategy 2 (Secondary Failover — NIFTY & SENSEX Only): Uses first 1-hour candle (9:15–10:15 AM) High/Low/Close, "
-                "EMA5 vs EMA12 & RSI(14) > 50 / < 50 filters, fixed 15-pt SL & 30-pt Target (1:2 RR)."
+                "EMA5 vs EMA12 & RSI(14) > 50 / < 50 filters, fixed 15-pt SL & 45-pt Target (1:3 RR · 1% risk / 3% target)."
             ),
             segment="NIFTY_OPTIONS",
             status="PAPER",
             execution_mode="PAPER",
             required_capital_inr=10000,
             margin_required_inr=5000,
-            risk_per_trade_inr=200,
+            risk_per_trade_inr=100,
             stop_loss_config="Fixed SL = 15 points",
-            target_config="Fixed Target = 30 points (1:2 Risk-Reward)",
+            target_config="Fixed Target = 45 points (1:3 Risk-Reward)",
             max_open_positions=1,
             suitable_regimes=["TRENDING_BULLISH", "TRENDING_BEARISH", "VOLATILITY_EXPANSION"],
             rules_json={
@@ -102,7 +102,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
                     "SELL: Break below 1h Low with EMA5 < EMA12 & RSI(14) < 50",
                 ],
                 "exitConditions": [
-                    "Fixed SL = 15 points | Fixed Target = 30 points (1:2 RR)",
+                    "Fixed SL = 15 points | Fixed Target = 45 points (1:3 RR)",
                     "Auto square-off at 3:15 PM IST; returns 'No valid trade today' if rejected",
                 ],
                 "instrumentSelection": "NIFTY 50 (NFO) & SENSEX (BFO) Only (Post 10:15 AM Failover)",

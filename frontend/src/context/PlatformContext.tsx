@@ -241,7 +241,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     localStorage.setItem('apex_saved_capital_inr_v2', String(rounded));
     setRiskState((prev) => ({
       ...prev,
-      initialRiskPerTradeInr: Math.round(rounded * 0.02 * 100) / 100,
+      initialRiskPerTradeInr: Math.round(rounded * 0.01 * 100) / 100,
     }));
     if (isBackendConfigured()) {
       try {
@@ -257,7 +257,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       title: `Saved Capital Updated: ₹${rounded.toLocaleString('en-IN')}`,
       message:
         rounded >= requiredCapitalInr
-          ? `Ready to trade (2% risk = ₹${(rounded * 0.02).toLocaleString('en-IN')}, max 2 trades/day).`
+          ? `Ready to trade (1% risk = ₹${(rounded * 0.01).toLocaleString('en-IN')} · 3% target = ₹${(rounded * 0.03).toLocaleString('en-IN')}, max 2 trades/day).`
           : `₹${rounded.toLocaleString('en-IN')} is below the ₹${requiredCapitalInr.toLocaleString('en-IN')} strategy requirement — bot will skip trades until requirement is met.`,
     });
     appendAudit('USER', 'SAVED_CAPITAL_UPDATED', `Updated saved capital to ₹${rounded.toLocaleString('en-IN')}`);
