@@ -175,7 +175,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
 
   const [market, setMarket] = useState<'NIFTY' | 'SENSEX'>(fixedMarket ?? 'NIFTY');
   const [interval, setIntervalTf] = useState<'1m' | '5m' | '15m' | '1h'>('5m');
-  const [refreshMs, setRefreshMs] = useState<number>(1000); // Default 1 second live refresh
+  const [refreshMs, setRefreshMs] = useState<number>(500); // Default 0.5 second live refresh
   const [loading, setLoading] = useState<boolean>(false);
   const [balanceNotice, setBalanceNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [fetchingBalance, setFetchingBalance] = useState<boolean>(false);
@@ -402,7 +402,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
       } finally {
         schedBusy = false;
       }
-    }, 1000);
+    }, 500);
     return () => window.clearInterval(tradeTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -512,6 +512,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
               <option value={15000} className="bg-[#090d16]">Every 15 sec</option>
               <option value={5000} className="bg-[#090d16]">Every 5 sec</option>
               <option value={1000} className="bg-[#090d16]">Every 1 sec</option>
+              <option value={500} className="bg-[#090d16]">Every 0.5 sec</option>
               <option value={0} className="bg-[#090d16]">Manual</option>
             </select>
           </div>

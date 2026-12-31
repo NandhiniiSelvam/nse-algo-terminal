@@ -660,7 +660,7 @@ export const DashboardPage: React.FC = () => {
       } finally {
         schedBusy = false;
       }
-    }, 1000);
+    }, 500);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

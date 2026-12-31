@@ -58,7 +58,7 @@ export function useLiveAngelOneStream(
 
     const fallbackTimer = window.setInterval(async () => {
       if (disposed || inFlight) return;
-      if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsTickAt < 1800) {
+      if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsTickAt < 900) {
         return;
       }
       inFlight = true;
@@ -72,7 +72,7 @@ export function useLiveAngelOneStream(
       } finally {
         inFlight = false;
       }
-    }, 1000);
+    }, 500);
 
     return () => {
       disposed = true;
