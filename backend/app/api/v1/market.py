@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.autotrade import _get_or_create_capital, get_strategy_min_capitals
-from app.broker.market_feed import SYMBOL_REGISTRY, fetch_real_nse_candles
+from app.broker.market_feed import SYMBOL_REGISTRY, fetch_live_index_quotes, fetch_real_nse_candles
 from app.broker.scrip_master import scrip_master
 from app.broker.smartapi_client import smartapi_client
 from app.core.config import get_settings
@@ -38,6 +38,12 @@ async def _optional_angel_api_key(db: AsyncSession) -> Optional[str]:
 @router.get("/symbols")
 async def list_supported_nse_symbols() -> list[dict]:
     return [{"symbol": sym, **meta} for sym, meta in SYMBOL_REGISTRY.items()]
+
+
+@router.get("/live-quotes")
+async def get_live_index_quotes(db: AsyncSession = Depends(get_db)) -> dict:
+    api_key = await _optional_angel_api_key(db)
+    return await fetch_live_index_quotes(angel_api_key=api_key)
 
 
 @router.get("/candles")

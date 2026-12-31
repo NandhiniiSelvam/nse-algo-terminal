@@ -18,6 +18,8 @@ import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { DEMO_NIFTY_CANDLES } from '../data/demoData';
 import { AutotradeResult, backendApi, isBackendConfigured } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
+import { useLiveAngelOneStream } from '../hooks/useLiveAngelOneStream';
+import { applyLiveTickToCandles } from '../utils/liveCandlePatch';
 
 interface MarketTradeItem {
   id: string;
@@ -54,6 +56,7 @@ interface MarketSectionProps {
   closedTrades: MarketTradeItem[];
   closingPosId?: string | null;
   onCloseTrade?: (positionId: string) => Promise<void>;
+  liveTick?: { price: number; unixTime: number; source: string } | null;
 }
 
 const MarketDashboardSection: React.FC<MarketSectionProps> = ({
@@ -67,6 +70,7 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   closedTrades,
   closingPosId,
   onCloseTrade,
+  liveTick,
 }) => {
   const [tf, setTf] = useState<'5m' | '15m' | '1h'>('5m');
   const [candles, setCandles] = useState<CandlePoint[]>(() => (isBackendConfigured() ? [] : DEMO_NIFTY_CANDLES));
@@ -145,6 +149,15 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tf, savedCapitalInr]);
+
+  useEffect(() => {
+    if (!liveTick || liveTick.price <= 0) return;
+    setQuote((prev) => ({ price: liveTick.price, changePct: prev?.changePct ?? 0 }));
+    setCandles((prev) => applyLiveTickToCandles(prev, liveTick.price, liveTick.unixTime, tf));
+    if (liveTick.source === 'ANGELONE_SMARTAPI') {
+      setFeedLabel('Angel One Stream LIVE');
+    }
+  }, [liveTick, tf]);
 
   return (
     <div className="flex flex-col space-y-4 rounded-2xl border border-slate-800/80 bg-[#0f1523] p-5">
@@ -386,6 +399,17 @@ export const DashboardPage: React.FC = () => {
   const [closingPosId, setClosingPosId] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [closeNotice, setCloseNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [niftyTick, setNiftyTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
+  const [sensexTick, setSensexTick] = useState<{ price: number; unixTime: number; source: string } | null>(null);
+
+  useLiveAngelOneStream((q) => {
+    if (q.nifty50 && q.nifty50 > 0) {
+      setNiftyTick({ price: q.nifty50, unixTime: q.unixTime, source: q.source });
+    }
+    if (q.sensex && q.sensex > 0) {
+      setSensexTick({ price: q.sensex, unixTime: q.unixTime, source: q.source });
+    }
+  });
 
   const handleClosePosition = async (positionId: string) => {
     setClosingPosId(positionId);
@@ -738,6 +762,7 @@ export const DashboardPage: React.FC = () => {
           closedTrades={niftyClosed}
           closingPosId={closingPosId}
           onCloseTrade={handleClosePosition}
+          liveTick={niftyTick}
         />
 
         <MarketDashboardSection
@@ -751,6 +776,7 @@ export const DashboardPage: React.FC = () => {
           closedTrades={sensexClosed}
           closingPosId={closingPosId}
           onCloseTrade={handleClosePosition}
+          liveTick={sensexTick}
         />
       </div>
     </div>

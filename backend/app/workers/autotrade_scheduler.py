@@ -19,7 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.risk import get_or_create_today_risk
-from app.broker.market_feed import SYMBOL_REGISTRY, fetch_real_nse_candles
+from app.api.ws import ws_manager
+from app.broker.market_feed import SYMBOL_REGISTRY, fetch_live_index_quotes, fetch_real_nse_candles
 from app.broker.scrip_master import scrip_master
 from app.broker.smartapi_client import smartapi_client
 from app.core.config import get_settings
@@ -48,6 +49,7 @@ logger = logging.getLogger("apex.autotrade_scheduler")
 
 IST = timezone(timedelta(hours=5, minutes=30))
 _scheduler_task: Optional[asyncio.Task] = None
+_market_stream_task: Optional[asyncio.Task] = None
 _tick_lock = asyncio.Lock()
 
 
@@ -1564,18 +1566,43 @@ async def _scheduler_loop(interval_seconds: int = 20) -> None:
         await asyncio.sleep(5 if has_open_pos else interval_seconds)
 
 
+async def _market_stream_loop(interval_seconds: float = 2.5) -> None:
+    """Streams live Angel One NIFTY 50 & SENSEX ticks over WebSocket whenever browser clients are connected."""
+    factory = get_session_factory()
+    cached_api_key: Optional[str] = None
+    while True:
+        try:
+            if ws_manager.active_connections:
+                if not (smartapi_client.session.connected and cached_api_key):
+                    async with factory() as session:
+                        cached_api_key = await _ensure_live_smartapi_session(session)
+                if smartapi_client.session.connected and cached_api_key:
+                    quotes = await fetch_live_index_quotes(angel_api_key=cached_api_key)
+                    if quotes.get("nifty50") or quotes.get("sensex"):
+                        await ws_manager.broadcast("MARKET_TICK", quotes)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.debug("Live WS market tick broadcast skipped: %s", exc)
+        await asyncio.sleep(interval_seconds)
+
+
 def start_background_scheduler(interval_seconds: int = 20) -> None:
-    global _scheduler_task
+    global _scheduler_task, _market_stream_task
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_scheduler_loop(interval_seconds))
+    if _market_stream_task is None or _market_stream_task.done():
+        _market_stream_task = asyncio.create_task(_market_stream_loop(2.5))
 
 
 async def stop_background_scheduler() -> None:
-    global _scheduler_task
-    if _scheduler_task is not None and not _scheduler_task.done():
-        _scheduler_task.cancel()
-        try:
-            await _scheduler_task
-        except asyncio.CancelledError:
-            pass
+    global _scheduler_task, _market_stream_task
+    for task_ref in (_scheduler_task, _market_stream_task):
+        if task_ref is not None and not task_ref.done():
+            task_ref.cancel()
+            try:
+                await task_ref
+            except asyncio.CancelledError:
+                pass
     _scheduler_task = None
+    _market_stream_task = None

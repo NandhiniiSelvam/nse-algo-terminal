@@ -136,6 +136,14 @@ export interface LiveOptionChainResponse {
   }[];
 }
 
+export interface LiveMarketQuotesResponse {
+  nifty50: number | null;
+  sensex: number | null;
+  unixTime: number;
+  timestampIst: string;
+  source: string;
+}
+
 export interface LiveBacktestReport {
   feedSource: string;
   candleCount?: number;
@@ -411,6 +419,14 @@ export const backendApi = {
     request<RealNseCandlesResponse>(
       `/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`
     ),
+  getLiveMarketQuotes: () =>
+    request<{
+      nifty50: number | null;
+      sensex: number | null;
+      unixTime: number;
+      timestampIst: string;
+      source: string;
+    }>('/market/live-quotes'),
   getLiveOptionChain: (underlying: 'NIFTY' | 'SENSEX') =>
     request<LiveOptionChainResponse>(`/market/option-chain?underlying=${underlying}`),
   runAutotradeOnRealNse: (symbol: string, interval: '5m' | '15m' = '15m', executionMode: 'PAPER' | 'LIVE' = 'PAPER') =>

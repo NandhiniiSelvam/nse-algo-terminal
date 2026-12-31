@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -67,6 +68,7 @@ class SmartApiClient:
     def __init__(self) -> None:
         self.session = SmartApiSessionState()
         self._last_candle_calls: List[float] = []
+        self._candle_lock: Optional[asyncio.Lock] = None
 
     def _build_async_client(self, timeout: float = 10.0) -> httpx.AsyncClient:
         """Creates an httpx.AsyncClient routed through SMARTAPI_PROXY_URL when configured."""
@@ -126,16 +128,17 @@ class SmartApiClient:
             "lastLoginAt": self.session.last_login_at,
         }
 
-    async def _throttle_candle_rate(self, max_rps: int = 3) -> None:
-        now = time.monotonic()
-        self._last_candle_calls = [t for t in self._last_candle_calls if now - t < 1.0]
-        if len(self._last_candle_calls) >= max_rps:
-            sleep_for = 1.05 - (now - self._last_candle_calls[0])
-            if sleep_for > 0:
-                import asyncio
-
-                await asyncio.sleep(sleep_for)
-        self._last_candle_calls.append(time.monotonic())
+    async def _throttle_candle_rate(self, max_rps: int = 2) -> None:
+        if self._candle_lock is None:
+            self._candle_lock = asyncio.Lock()
+        async with self._candle_lock:
+            now = time.monotonic()
+            self._last_candle_calls = [t for t in self._last_candle_calls if now - t < 1.0]
+            if len(self._last_candle_calls) >= max_rps:
+                sleep_for = 1.05 - (now - self._last_candle_calls[0])
+                if sleep_for > 0:
+                    await asyncio.sleep(sleep_for)
+            self._last_candle_calls.append(time.monotonic())
 
     async def fetch_historical_candles(
         self,

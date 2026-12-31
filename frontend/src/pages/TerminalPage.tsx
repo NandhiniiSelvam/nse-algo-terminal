@@ -16,6 +16,8 @@ import { CandlePoint, PriceChart } from '../components/charts/PriceChart';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { AutotradeResult, backendApi, isBackendConfigured, LiveOptionChainResponse } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
+import { useLiveAngelOneStream } from '../hooks/useLiveAngelOneStream';
+import { applyLiveTickToCandles } from '../utils/liveCandlePatch';
 
 interface AutoDeployedPosition {
   id: string;
@@ -401,6 +403,16 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [market, interval, refreshMs, autoDeployEnabled, savedCapitalInr]);
+
+  useLiveAngelOneStream((q) => {
+    const livePx = market === 'NIFTY' ? q.nifty50 : q.sensex;
+    if (!livePx || livePx <= 0) return;
+    setSpotPrice(livePx);
+    setCandles((prev) => applyLiveTickToCandles(prev, livePx, q.unixTime, interval));
+    if (q.source === 'ANGELONE_SMARTAPI') {
+      setChartSource('Angel One Stream LIVE');
+    }
+  });
 
   const s1Active = latestEvaluation?.strategy_used === 'VWAP Pullback' && latestEvaluation.trade_valid;
   const s2Active = latestEvaluation?.strategy_used === '1-Hour Breakout' && latestEvaluation.trade_valid;

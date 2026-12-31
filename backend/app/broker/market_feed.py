@@ -8,6 +8,7 @@ Never invents market prices.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -19,6 +20,8 @@ SYMBOL_REGISTRY: Dict[str, Dict[str, str]] = {
     "NIFTY 50": {"exchange": "NSE", "optionExchange": "NFO", "token": "99926000", "tradingsymbol": "Nifty 50", "yahoo": "^NSEI", "name": "NIFTY 50 Index (NSE / NFO)"},
     "SENSEX": {"exchange": "BSE", "optionExchange": "BFO", "token": "99919000", "tradingsymbol": "SENSEX", "yahoo": "^BSESN", "name": "BSE SENSEX Index (BSE / BFO)"},
 }
+
+_LIVE_QUOTES_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 
 ANGEL_INTERVAL_MAP = {
     "1m": "ONE_MINUTE",
@@ -87,7 +90,65 @@ def normalize_candles_from_angelone(rows: List[List[Any]]) -> List[Dict[str, Any
                 "volume": int(row[5] or 0),
             }
         )
+    candles.sort(key=lambda c: int(c["time"]))
     return candles
+
+
+async def fetch_live_index_quotes(angel_api_key: Optional[str] = None) -> Dict[str, Any]:
+    """Fetches real-time NIFTY 50 & SENSEX index quotes directly from Angel One getLtpData (with 1.5s dedupe)."""
+    now_mono = time.monotonic()
+    cached = _LIVE_QUOTES_CACHE.get("data")
+    if cached is not None and (now_mono - float(_LIVE_QUOTES_CACHE.get("ts", 0.0))) < 1.5:
+        return cached
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist)
+    quotes: Dict[str, float] = {}
+    source = "ANGELONE_SMARTAPI"
+
+    if smartapi_client.session.connected and angel_api_key:
+        for sym in ("NIFTY 50", "SENSEX"):
+            meta = SYMBOL_REGISTRY[sym]
+            try:
+                ltp = await smartapi_client.fetch_ltp(
+                    api_key=angel_api_key,
+                    exchange=meta["exchange"],
+                    tradingsymbol=meta.get("tradingsymbol", sym),
+                    symboltoken=meta["token"],
+                )
+                if ltp > 0:
+                    quotes[sym] = ltp
+            except Exception:
+                pass
+
+    if len(quotes) < 2:
+        source = "NSE_PUBLIC_FEED" if not quotes else "HYBRID_SMARTAPI"
+        for sym in ("NIFTY 50", "SENSEX"):
+            if sym in quotes:
+                continue
+            try:
+                meta = SYMBOL_REGISTRY[sym]
+                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{meta['yahoo']}"
+                async with httpx.AsyncClient(timeout=8.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+                    resp = await client.get(url, params={"interval": "1m", "range": "1d"})
+                    resp.raise_for_status()
+                    bars = normalize_candles_from_yahoo(resp.json())
+                    if bars:
+                        quotes[sym] = float(bars[-1]["close"])
+            except Exception:
+                pass
+
+    payload = {
+        "nifty50": quotes.get("NIFTY 50"),
+        "sensex": quotes.get("SENSEX"),
+        "unixTime": int(now_ist.timestamp()),
+        "timestampIst": now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+        "source": source,
+    }
+    if quotes:
+        _LIVE_QUOTES_CACHE["ts"] = now_mono
+        _LIVE_QUOTES_CACHE["data"] = payload
+    return payload
 
 
 async def fetch_real_nse_candles(

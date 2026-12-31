@@ -117,3 +117,33 @@ async def test_smartapi_fetch_respects_one_month_range_window(monkeypatch):
         assert (to_dt - from_dt).days >= 29
     finally:
         smartapi_client.session.connected = False
+
+
+@pytest.mark.asyncio
+async def test_live_quotes_endpoint_fetches_nifty_and_sensex_from_smartapi(monkeypatch):
+    from app.broker.market_feed import _LIVE_QUOTES_CACHE
+    from app.broker.smartapi_client import smartapi_client
+
+    _LIVE_QUOTES_CACHE["ts"] = 0.0
+    _LIVE_QUOTES_CACHE["data"] = None
+
+    async def mock_fetch_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+        if symboltoken == "99926000":
+            return 25480.75
+        if symboltoken == "99919000":
+            return 82150.25
+        return 0.0
+
+    smartapi_client.session.connected = True
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
+    try:
+        from app.broker.market_feed import fetch_live_index_quotes
+
+        q = await fetch_live_index_quotes(angel_api_key="test-key")
+        assert q["source"] == "ANGELONE_SMARTAPI"
+        assert q["nifty50"] == 25480.75
+        assert q["sensex"] == 82150.25
+    finally:
+        smartapi_client.session.connected = False
+        _LIVE_QUOTES_CACHE["ts"] = 0.0
+        _LIVE_QUOTES_CACHE["data"] = None
