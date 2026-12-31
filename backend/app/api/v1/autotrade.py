@@ -18,7 +18,7 @@ from app.strategies.autotrader import (
     modify_dynamic_vwap_sl_target,
     run_autotrade_engine,
 )
-from app.workers.autotrade_scheduler import get_or_create_scheduler_config, run_trading_day_tick
+from app.workers.autotrade_scheduler import get_or_create_scheduler_config, manual_close_position, run_trading_day_tick
 
 router = APIRouter(prefix="/autotrade", tags=["Autotrading Engine"])
 
@@ -407,3 +407,16 @@ async def trigger_scheduler_tick(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     return await run_trading_day_tick(db, override_mode=mode)
+
+
+@router.post("/scheduler/positions/{position_id}/close")
+async def close_scheduler_position(
+    position_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await manual_close_position(db, position_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

@@ -116,6 +116,197 @@ def _is_trading_window(now_ist: datetime) -> bool:
     return "09:45" <= hhmm <= "15:25"
 
 
+async def _execute_position_exit(
+    db: AsyncSession,
+    *,
+    open_pos: Position,
+    risk: Any,
+    mode: str,
+    live_api_key: Optional[str],
+    display_symbol: str,
+    default_token: str,
+    default_exchange: str,
+    exit_reason: str,
+    exit_price: float,
+    broker_already_flat: bool = False,
+    raise_on_broker_error: bool = False,
+) -> float:
+    """Cancels pending SL order, places MARKET exit on Angel One (if not flat), records Trade, and deletes Position."""
+    is_long = open_pos.side in ("BUY", "LONG")
+    realized_pnl = round(
+        ((exit_price - open_pos.entry_premium) if is_long else (open_pos.entry_premium - exit_price))
+        * open_pos.quantity,
+        2,
+    )
+    if mode == "LIVE" and live_api_key and smartapi_client.session.connected:
+        opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or default_token)
+        opt_exch = str((open_pos.greeks_json or {}).get("exchange") or default_exchange)
+        sl_order_id = str((open_pos.greeks_json or {}).get("slOrderId") or "")
+        exit_side = "SELL" if is_long else "BUY"
+        should_place_exit = not broker_already_flat
+
+        if should_place_exit and sl_order_id:
+            try:
+                await smartapi_client.cancel_order(
+                    api_key=live_api_key,
+                    order_id=sl_order_id,
+                    variety="STOPLOSS",
+                )
+            except Exception as exc:
+                logger.warning("SL cancel before MARKET exit (%s): %s", sl_order_id, exc)
+
+        if should_place_exit:
+            try:
+                broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+                matching = [
+                    bp for bp in broker_positions
+                    if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
+                ]
+                if matching and int(float(matching[0].get("netqty", 0))) == 0:
+                    should_place_exit = False
+            except Exception:
+                pass
+
+        if should_place_exit:
+            try:
+                exit_resp = await smartapi_client.place_order(
+                    api_key=live_api_key,
+                    payload={
+                        "variety": "NORMAL",
+                        "tradingsymbol": open_pos.symbol,
+                        "symboltoken": opt_token,
+                        "transactiontype": exit_side,
+                        "exchange": opt_exch,
+                        "ordertype": "MARKET",
+                        "producttype": "INTRADAY",
+                        "duration": "DAY",
+                        "price": "0",
+                        "quantity": str(open_pos.quantity),
+                    },
+                )
+                if not exit_resp.get("status"):
+                    msg = str(exit_resp.get("message") or exit_resp)
+                    logger.error("Angel One rejected exit order for %s: %s", open_pos.symbol, msg)
+                    if raise_on_broker_error:
+                        raise RuntimeError(f"Angel One rejected exit order: {msg}")
+            except Exception as exc:
+                logger.error("LIVE exit order dispatch error for %s: %s", open_pos.symbol, exc)
+                if raise_on_broker_error:
+                    raise RuntimeError(str(exc)) from exc
+
+    db.add(
+        Trade(
+            id=f"trd-{uuid.uuid4().hex[:10]}",
+            execution_env=mode,
+            strategy_id=open_pos.strategy_id,
+            strategy_name=open_pos.strategy_name,
+            symbol=display_symbol,
+            regime_at_entry="AUTOTRADE_SCHEDULER",
+            quality_score=85,
+            entry_price=open_pos.entry_premium,
+            exit_price=exit_price,
+            quantity=open_pos.quantity,
+            gross_pnl_inr=realized_pnl,
+            charges_inr=0.0,
+            slippage_inr=0.0,
+            net_pnl_inr=realized_pnl,
+            exit_reason=exit_reason,
+            entry_justification=f"Scheduler/User exit ({exit_reason}).",
+        )
+    )
+    risk.realized_pnl_inr = round(risk.realized_pnl_inr + realized_pnl, 2)
+    risk.open_positions_count = max(0, risk.open_positions_count - 1)
+    risk.open_position_exposure_inr = max(0.0, round(risk.open_position_exposure_inr - open_pos.planned_risk_inr, 2))
+    risk.unrealized_pnl_inr = 0.0
+    db.add(
+        AuditLog(
+            actor="AUTOTRADE_SCHEDULER",
+            action="AUTO_POSITION_CLOSED",
+            detail=f"[{mode}] Closed {display_symbol} ({open_pos.strategy_name}) @ ₹{exit_price} [{exit_reason}] P&L=₹{realized_pnl}",
+            severity="INFO" if realized_pnl >= 0 else "WARN",
+        )
+    )
+    db.add(
+        Notification(
+            severity="SUCCESS" if realized_pnl >= 0 else "WARNING",
+            category="TRADE_EXIT",
+            title=f"[{mode}] Closed {display_symbol} ({exit_reason})",
+            message=f"{open_pos.strategy_name} exited @ ₹{exit_price} · Net P&L: ₹{realized_pnl}",
+        )
+    )
+    await db.delete(open_pos)
+    return realized_pnl
+
+
+async def manual_close_position(db: AsyncSession, position_id: str) -> Dict[str, Any]:
+    """Closes an active autonomous position immediately on Angel One (cancels SL + places MARKET exit)."""
+    async with _tick_lock:
+        res = await db.execute(select(Position).where(Position.id == position_id))
+        open_pos = res.scalar_one_or_none()
+        if open_pos is None:
+            raise LookupError("Open position not found (already closed).")
+
+        mode = open_pos.execution_env
+        display_symbol = "NIFTY 50" if open_pos.underlying == "NIFTY" else "SENSEX"
+        meta = SYMBOL_REGISTRY[display_symbol]
+        risk = await get_or_create_today_risk(db, mode)  # type: ignore[arg-type]
+
+        live_api_key: Optional[str] = None
+        if mode == "LIVE":
+            live_api_key = await _ensure_live_smartapi_session(db)
+            if not (live_api_key and smartapi_client.session.connected):
+                raise RuntimeError("Angel One SmartAPI is not connected. Reconnect in Settings or exit directly in Angel One app.")
+
+        exit_price = open_pos.current_premium
+        broker_already_flat = False
+        if mode == "LIVE" and live_api_key:
+            opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or meta["token"])
+            opt_exch = str((open_pos.greeks_json or {}).get("exchange") or meta["exchange"])
+            try:
+                exit_price = await smartapi_client.fetch_ltp(
+                    api_key=live_api_key,
+                    exchange=opt_exch,
+                    tradingsymbol=open_pos.symbol,
+                    symboltoken=opt_token,
+                )
+            except Exception:
+                pass
+            try:
+                broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+                matching = [
+                    bp for bp in broker_positions
+                    if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
+                ]
+                if matching and int(float(matching[0].get("netqty", 0))) == 0:
+                    broker_already_flat = True
+            except Exception:
+                pass
+
+        realized_pnl = await _execute_position_exit(
+            db,
+            open_pos=open_pos,
+            risk=risk,
+            mode=mode,
+            live_api_key=live_api_key,
+            display_symbol=display_symbol,
+            default_token=meta["token"],
+            default_exchange=meta["exchange"],
+            exit_reason="MANUAL_CLOSE_BY_USER",
+            exit_price=exit_price,
+            broker_already_flat=broker_already_flat,
+            raise_on_broker_error=True,
+        )
+        await db.commit()
+        return {
+            "closed": True,
+            "id": position_id,
+            "symbol": open_pos.symbol,
+            "exitPrice": exit_price,
+            "netPnlInr": realized_pnl,
+            "exitReason": "MANUAL_CLOSE_BY_USER",
+        }
+
+
 async def run_trading_day_tick(
     db: AsyncSession,
     *,
@@ -338,104 +529,20 @@ async def run_trading_day_tick(
                     risk.shutdown_reason = f"Scheduler closed {open_pos.symbol}: ₹{risk.daily_max_loss_inr} daily loss limit reached."
 
                 if exit_reason:
-                    realized_pnl = round(
-                        ((exit_price - open_pos.entry_premium) if is_long else (open_pos.entry_premium - exit_price))
-                        * open_pos.quantity,
-                        2,
+                    realized_pnl = await _execute_position_exit(
+                        db,
+                        open_pos=open_pos,
+                        risk=risk,
+                        mode=mode,
+                        live_api_key=live_api_key,
+                        display_symbol=symbol,
+                        default_token=meta["token"],
+                        default_exchange=meta["exchange"],
+                        exit_reason=exit_reason,
+                        exit_price=exit_price,
+                        broker_already_flat=broker_already_flat,
+                        raise_on_broker_error=False,
                     )
-                    if mode == "LIVE" and live_api_key and smartapi_client.session.connected:
-                        opt_token = str((open_pos.greeks_json or {}).get("symboltoken") or meta["token"])
-                        opt_exch = str((open_pos.greeks_json or {}).get("exchange") or meta["exchange"])
-                        sl_order_id = str((open_pos.greeks_json or {}).get("slOrderId") or "")
-                        exit_side = "SELL" if is_long else "BUY"
-                        should_place_exit = not broker_already_flat
-
-                        # Cancel any pending STOPLOSS order first so Angel One doesn't block or double-sell on MARKET exit
-                        if should_place_exit and sl_order_id:
-                            try:
-                                await smartapi_client.cancel_order(
-                                    api_key=live_api_key,
-                                    order_id=sl_order_id,
-                                    variety="STOPLOSS",
-                                )
-                            except Exception as exc:
-                                logger.warning("SL cancel before MARKET exit (%s): %s", sl_order_id, exc)
-
-                        if should_place_exit:
-                            try:
-                                broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
-                                matching = [
-                                    bp for bp in broker_positions
-                                    if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
-                                ]
-                                if matching and int(float(matching[0].get("netqty", 0))) == 0:
-                                    should_place_exit = False
-                            except Exception:
-                                pass
-
-                        if should_place_exit:
-                            try:
-                                exit_resp = await smartapi_client.place_order(
-                                    api_key=live_api_key,
-                                    payload={
-                                        "variety": "NORMAL",
-                                        "tradingsymbol": open_pos.symbol,
-                                        "symboltoken": opt_token,
-                                        "transactiontype": exit_side,
-                                        "exchange": opt_exch,
-                                        "ordertype": "MARKET",
-                                        "producttype": "INTRADAY",
-                                        "duration": "DAY",
-                                        "price": "0",
-                                        "quantity": str(open_pos.quantity),
-                                    },
-                                )
-                                if not exit_resp.get("status"):
-                                    logger.error("Angel One rejected exit order for %s: %s", open_pos.symbol, exit_resp)
-                            except Exception as exc:
-                                logger.error("LIVE exit order dispatch error for %s: %s", open_pos.symbol, exc)
-
-                    db.add(
-                        Trade(
-                            id=f"trd-{uuid.uuid4().hex[:10]}",
-                            execution_env=mode,
-                            strategy_id=open_pos.strategy_id,
-                            strategy_name=open_pos.strategy_name,
-                            symbol=symbol,
-                            regime_at_entry="AUTOTRADE_SCHEDULER",
-                            quality_score=85,
-                            entry_price=open_pos.entry_premium,
-                            exit_price=exit_price,
-                            quantity=open_pos.quantity,
-                            gross_pnl_inr=realized_pnl,
-                            charges_inr=0.0,
-                            slippage_inr=0.0,
-                            net_pnl_inr=realized_pnl,
-                            exit_reason=exit_reason,
-                            entry_justification=f"Autonomous scheduler exit ({exit_reason}).",
-                        )
-                    )
-                    risk.realized_pnl_inr = round(risk.realized_pnl_inr + realized_pnl, 2)
-                    risk.open_positions_count = max(0, risk.open_positions_count - 1)
-                    risk.open_position_exposure_inr = max(0.0, round(risk.open_position_exposure_inr - open_pos.planned_risk_inr, 2))
-                    risk.unrealized_pnl_inr = 0.0
-                    db.add(
-                        AuditLog(
-                            actor="AUTOTRADE_SCHEDULER",
-                            action="AUTO_POSITION_CLOSED",
-                            detail=f"[{mode}] Closed {symbol} ({open_pos.strategy_name}) @ ₹{exit_price} [{exit_reason}] P&L=₹{realized_pnl}",
-                            severity="INFO" if realized_pnl >= 0 else "WARN",
-                        )
-                    )
-                    db.add(
-                        Notification(
-                            severity="SUCCESS" if realized_pnl >= 0 else "WARNING",
-                            category="TRADE_EXIT",
-                            title=f"[{mode}] Auto-Closed {symbol} ({exit_reason})",
-                            message=f"{open_pos.strategy_name} exited @ ₹{exit_price} · Net P&L: ₹{realized_pnl}",
-                        )
-                    )
-                    await db.delete(open_pos)
                     closed_count += 1
                     market_outcomes[symbol] = {"status": "CLOSED", "exitReason": exit_reason, "netPnlInr": realized_pnl}
                     continue

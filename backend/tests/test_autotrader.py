@@ -539,6 +539,37 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
             assert placed_payloads[-1]["transactiontype"] == "SELL"
             assert placed_payloads[-1]["ordertype"] == "MARKET"
 
+        # 5. Re-open a LIVE position on a fresh bar and close it manually via POST /autotrade/scheduler/positions/{id}/close
+        ltp_state["price"] = 85.0
+        canceled_orders.clear()
+        placed_payloads.clear()
+        vwap_bars_2 = [*vwap_bars[:-1], {**vwap_bars[-1], "timestamp": "2026-12-14 10:45"}]
+        async with factory() as db:
+            risk = await get_or_create_today_risk(db, "LIVE")
+            risk.realized_pnl_inr = 0.0
+            risk.emergency_shutdown_active = False
+            await db.commit()
+            res_fill2 = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars_2, "SENSEX": []},
+            )
+            assert res_fill2["openedCount"] == 1
+
+        st_open = await client.get("/api/v1/autotrade/scheduler/status")
+        assert len(st_open.json()["openPositions"]) == 1
+        pos_id = st_open.json()["openPositions"][0]["id"]
+        ltp_state["price"] = 92.0
+        manual_res = await client.post(f"/api/v1/autotrade/scheduler/positions/{pos_id}/close")
+        assert manual_res.status_code == 200
+        assert manual_res.json()["closed"] is True
+        assert manual_res.json()["exitPrice"] == 92.0
+        assert manual_res.json()["exitReason"] == "MANUAL_CLOSE_BY_USER"
+        assert len(canceled_orders) == 1
+        assert placed_payloads[-1]["transactiontype"] == "SELL"
+        assert placed_payloads[-1]["ordertype"] == "MARKET"
+
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None
         scrip_master.load_records([], source="UNLOADED")

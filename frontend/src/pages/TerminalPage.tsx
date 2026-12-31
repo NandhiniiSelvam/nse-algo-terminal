@@ -49,7 +49,8 @@ interface AutoClosedTrade {
     | 'Stop-Loss Hit'
     | '3:15 PM Auto Square-Off'
     | '₹800 Daily Loss Guard'
-    | 'Closed on Angel One';
+    | 'Closed on Angel One'
+    | 'Manual Close';
   barTimestamp: string;
   closedAt: string;
 }
@@ -162,6 +163,8 @@ export const TerminalPage: React.FC = () => {
   const [latestEvaluation, setLatestEvaluation] = useState<AutotradeResult | null>(null);
   const [openAutoPositions, setOpenAutoPositions] = useState<AutoDeployedPosition[]>([]);
   const [closedAutoTrades, setClosedAutoTrades] = useState<AutoClosedTrade[]>([]);
+  const [closingPosId, setClosingPosId] = useState<string | null>(null);
+  const [closeTradeMsg, setCloseTradeMsg] = useState<string | null>(null);
 
   const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
 
@@ -212,7 +215,9 @@ export const TerminalPage: React.FC = () => {
                   ? '₹800 Daily Loss Guard'
                   : t.exitReason === 'BROKER_CLOSED_SYNC'
                     ? 'Closed on Angel One'
-                    : '3:15 PM Auto Square-Off',
+                    : t.exitReason === 'MANUAL_CLOSE_BY_USER'
+                      ? 'Manual Close'
+                      : '3:15 PM Auto Square-Off',
           barTimestamp: t.closedAt,
           closedAt: t.closedAt,
         }))
@@ -601,6 +606,11 @@ export const TerminalPage: React.FC = () => {
               <span className="text-xs text-slate-400">Closes automatically on Target, SL, or 3:15 PM</span>
             </div>
 
+            {closeTradeMsg && (
+              <div className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+                {closeTradeMsg}
+              </div>
+            )}
             {openAutoPositions.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 py-5 text-center text-xs text-slate-400">
                 No active trade open. The bot will enter automatically when {market} meets the rules.
@@ -609,15 +619,39 @@ export const TerminalPage: React.FC = () => {
               <div className="space-y-2.5">
                 {openAutoPositions.map((pos) => (
                   <div key={pos.id} className="rounded-xl border border-slate-800 bg-[#090d16] p-3.5 text-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-slate-100">
                         {pos.symbol} · {pos.signalBias === 'LONG' ? 'Long' : 'Short'} ({pos.quantity} qty)
                       </span>
-                      <span
-                        className={`font-mono font-bold ${pos.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
-                      >
-                        {pos.unrealizedPnl >= 0 ? '+' : ''}₹{pos.unrealizedPnl.toFixed(2)}
-                      </span>
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`font-mono font-bold ${pos.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+                        >
+                          {pos.unrealizedPnl >= 0 ? '+' : ''}₹{pos.unrealizedPnl.toFixed(2)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={closingPosId === pos.id}
+                          onClick={async () => {
+                            setClosingPosId(pos.id);
+                            setCloseTradeMsg(null);
+                            try {
+                              const r = await backendApi.closeSchedulerPosition(pos.id);
+                              setCloseTradeMsg(
+                                `Closed ${r.symbol} @ ₹${r.exitPrice} (P&L: ${r.netPnlInr >= 0 ? '+' : ''}₹${r.netPnlInr}).`
+                              );
+                              await pollSchedulerTrades();
+                            } catch (err) {
+                              setCloseTradeMsg(err instanceof Error ? err.message : 'Failed to close trade.');
+                            } finally {
+                              setClosingPosId(null);
+                            }
+                          }}
+                          className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50"
+                        >
+                          {closingPosId === pos.id ? 'Closing...' : 'Close Trade'}
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-1 text-cyan-300">
                       {pos.strategyUsed} ·{' '}

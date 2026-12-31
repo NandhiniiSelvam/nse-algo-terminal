@@ -51,6 +51,8 @@ interface MarketSectionProps {
   meetsStrategyRequirement: boolean;
   openTrades: MarketTradeItem[];
   closedTrades: MarketTradeItem[];
+  closingPosId?: string | null;
+  onCloseTrade?: (positionId: string) => Promise<void>;
 }
 
 const MarketDashboardSection: React.FC<MarketSectionProps> = ({
@@ -61,6 +63,8 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   meetsStrategyRequirement,
   openTrades,
   closedTrades,
+  closingPosId,
+  onCloseTrade,
 }) => {
   const [tf, setTf] = useState<'5m' | '15m' | '1h'>('5m');
   const [candles, setCandles] = useState<CandlePoint[]>(() => (isBackendConfigured() ? [] : DEMO_NIFTY_CANDLES));
@@ -269,9 +273,21 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                       Entry ₹{t.entryPrice} · Now ₹{t.currentOrExitPrice} · SL ₹{t.stopLoss} · Target ₹{t.target}
                     </div>
                   </div>
-                  <span className={`font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toFixed(2)}
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className={`font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toFixed(2)}
+                    </span>
+                    {onCloseTrade && (
+                      <button
+                        type="button"
+                        disabled={closingPosId === t.id}
+                        onClick={() => onCloseTrade(t.id)}
+                        className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50"
+                      >
+                        {closingPosId === t.id ? 'Closing...' : 'Close Trade'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -302,9 +318,21 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                       {t.statusLabel} · ₹{t.entryPrice} → ₹{t.currentOrExitPrice}
                     </div>
                   </div>
-                  <span className={`font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toFixed(2)}
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className={`font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {t.pnl >= 0 ? '+' : ''}₹{t.pnl.toFixed(2)}
+                    </span>
+                    {onCloseTrade && (
+                      <button
+                        type="button"
+                        disabled={closingPosId === t.id}
+                        onClick={() => onCloseTrade(t.id)}
+                        className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50"
+                      >
+                        {closingPosId === t.id ? 'Closing...' : 'Close Trade'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -332,6 +360,28 @@ export const DashboardPage: React.FC = () => {
 
   const [openTrades, setOpenTrades] = useState<MarketTradeItem[]>([]);
   const [closedTrades, setClosedTrades] = useState<MarketTradeItem[]>([]);
+  const [closingPosId, setClosingPosId] = useState<string | null>(null);
+  const [closeNotice, setCloseNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const handleClosePosition = async (positionId: string) => {
+    setClosingPosId(positionId);
+    setCloseNotice(null);
+    try {
+      const res = await backendApi.closeSchedulerPosition(positionId);
+      setCloseNotice({
+        ok: true,
+        msg: `Closed ${res.symbol} @ ₹${res.exitPrice} (P&L: ${res.netPnlInr >= 0 ? '+' : ''}₹${res.netPnlInr}).`,
+      });
+      await loadSchedulerTrades();
+    } catch (err) {
+      setCloseNotice({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Unable to close position.',
+      });
+    } finally {
+      setClosingPosId(null);
+    }
+  };
 
   const loadSchedulerTrades = async () => {
     if (!isBackendConfigured()) return;
@@ -533,6 +583,17 @@ export const DashboardPage: React.FC = () => {
       </div>
 
       {/* Separate NIFTY 50 & SENSEX Charts + Trades Taken */}
+      {closeNotice && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs ${
+            closeNotice.ok
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+          }`}
+        >
+          {closeNotice.msg}
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <MarketDashboardSection
           symbol="NIFTY 50"
@@ -542,6 +603,8 @@ export const DashboardPage: React.FC = () => {
           meetsStrategyRequirement={meetsStrategyRequirement}
           openTrades={niftyOpen}
           closedTrades={niftyClosed}
+          closingPosId={closingPosId}
+          onCloseTrade={handleClosePosition}
         />
 
         <MarketDashboardSection
@@ -552,6 +615,8 @@ export const DashboardPage: React.FC = () => {
           meetsStrategyRequirement={meetsStrategyRequirement}
           openTrades={sensexOpen}
           closedTrades={sensexClosed}
+          closingPosId={closingPosId}
+          onCloseTrade={handleClosePosition}
         />
       </div>
     </div>

@@ -343,6 +343,11 @@ export const backendApi = {
     ),
   triggerSchedulerTick: (mode?: 'DEMO' | 'PAPER' | 'LIVE') =>
     request<unknown>(`/autotrade/scheduler/tick${mode ? `?mode=${mode}` : ''}`, { method: 'POST' }),
+  closeSchedulerPosition: (positionId: string) =>
+    request<{ closed: boolean; id: string; symbol: string; exitPrice: number; netPnlInr: number }>(
+      `/autotrade/scheduler/positions/${encodeURIComponent(positionId)}/close`,
+      { method: 'POST' }
+    ),
   getMarketCandles: (symbol: string, interval: '1m' | '5m' | '15m' | '1h' | '1d' = '15m', rangeWindow = '5d') =>
     request<RealNseCandlesResponse>(
       `/market/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&range_window=${rangeWindow}`
