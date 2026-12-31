@@ -581,7 +581,19 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
         assert placed_payloads[-1]["transactiontype"] == "SELL"
         assert placed_payloads[-1]["ordertype"] == "MARKET"
 
-        # 6. Verify default require_trade_approval=True & use_fixed_sl=True + SmartAPI getPosition/getTradeBook sync
+        # 6. Verify offline default require_trade_approval=False, then toggle Ask-Before-Trade=True & verify SmartAPI sync
+        st_def = await client.get("/api/v1/autotrade/scheduler/status")
+        assert st_def.json()["requireTradeApproval"] is False
+        assert st_def.json()["useFixedSl"] is True
+        await client.put(
+            "/api/v1/autotrade/scheduler/mode",
+            json={
+                "active_mode": "LIVE",
+                "auto_trading_enabled": True,
+                "require_trade_approval": True,
+                "use_fixed_sl": True,
+            },
+        )
         placed_payloads.clear()
         vwap_bars_3 = [*vwap_bars[:-1], {**vwap_bars[-1], "timestamp": "2026-12-14 11:00"}]
         async with factory() as db:
@@ -818,6 +830,8 @@ async def test_smartapi_session_persists_hydrates_and_auto_reauths_on_expired_to
     2. Wiping in-memory session (Render restart/sleep) + calling GET /broker/status hydrates from DB without re-login.
     3. An 'Invalid Token' error mid-session triggers automatic TOTP re-login and retries the broker call seamlessly.
     """
+    from datetime import datetime, timezone
+
     from sqlalchemy import select
 
     from app.broker.smartapi_client import smartapi_client
