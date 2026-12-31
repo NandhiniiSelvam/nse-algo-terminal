@@ -61,6 +61,7 @@ class SmartApiClient:
     MODIFY_ORDER_PATH = "/rest/secure/angelbroking/order/v1/modifyOrder"
     CANCEL_ORDER_PATH = "/rest/secure/angelbroking/order/v1/cancelOrder"
     ORDER_BOOK_PATH = "/rest/secure/angelbroking/order/v1/getOrderBook"
+    TRADE_BOOK_PATH = "/rest/secure/angelbroking/order/v1/getTradeBook"
     POSITION_PATH = "/rest/secure/angelbroking/order/v1/getPosition"
 
     def __init__(self) -> None:
@@ -241,6 +242,17 @@ class SmartApiClient:
             data = resp.json()
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "getPosition failed")
+        return data.get("data") or []
+
+    async def fetch_trade_book(self, api_key: str) -> List[Dict[str, Any]]:
+        if not self.session.connected or not self.session.jwt_token:
+            raise RuntimeError("SmartAPI session not authenticated.")
+        headers = self._build_headers(api_key, self.session.static_ipv4, self.session.jwt_token)
+        async with self._build_async_client(timeout=10.0) as client:
+            resp = await client.get(f"{self.BASE_URL}{self.TRADE_BOOK_PATH}", headers=headers)
+            data = resp.json()
+        if not data.get("status"):
+            raise RuntimeError(data.get("message") or "getTradeBook failed")
         return data.get("data") or []
 
     def register_ws_subscription(self, tokens: List[str]) -> Dict[str, Any]:

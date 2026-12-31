@@ -18,7 +18,14 @@ from app.strategies.autotrader import (
     modify_dynamic_vwap_sl_target,
     run_autotrade_engine,
 )
-from app.workers.autotrade_scheduler import get_or_create_scheduler_config, manual_close_position, run_trading_day_tick
+from app.workers.autotrade_scheduler import (
+    approve_pending_setup,
+    build_live_scheduler_status,
+    get_or_create_scheduler_config,
+    manual_close_position,
+    reject_pending_setup,
+    run_trading_day_tick,
+)
 
 router = APIRouter(prefix="/autotrade", tags=["Autotrading Engine"])
 
@@ -291,89 +298,13 @@ async def square_off_positions(body: SquareOffRequest, db: AsyncSession = Depend
 class SchedulerModeUpdateRequest(BaseModel):
     active_mode: Literal["DEMO", "PAPER", "LIVE"]
     auto_trading_enabled: bool = True
+    require_trade_approval: Optional[bool] = None
+    use_fixed_sl: Optional[bool] = None
 
 
 @router.get("/scheduler/status")
 async def get_scheduler_status(db: AsyncSession = Depends(get_db)) -> dict:
-    cfg = await get_or_create_scheduler_config(db)
-    pos_res = await db.execute(select(Position).where(Position.execution_env == cfg.active_mode))
-    trd_res = await db.execute(
-        select(Trade).where(Trade.execution_env == cfg.active_mode).order_by(Trade.closed_at.desc()).limit(20)
-    )
-    open_positions = pos_res.scalars().all()
-    recent_trades = trd_res.scalars().all()
-
-    live_api_key: Optional[str] = None
-    if cfg.active_mode == "LIVE" and open_positions and smartapi_client.session.connected:
-        cred_res = await db.execute(select(BrokerCredential).limit(1))
-        cred = cred_res.scalar_one_or_none()
-        if cred and cred.api_key_enc:
-            try:
-                live_api_key = decrypt_secret(cred.api_key_enc)
-            except Exception:
-                live_api_key = None
-
-    serialized_positions = []
-    for p in open_positions:
-        cur_px = p.current_premium
-        cur_pnl = p.unrealized_pnl_inr
-        if live_api_key and p.option_type in ("CE", "PE"):
-            opt_token = str((p.greeks_json or {}).get("symboltoken") or "")
-            opt_exch = str((p.greeks_json or {}).get("exchange") or ("BFO" if p.underlying == "SENSEX" else "NFO"))
-            if opt_token:
-                try:
-                    cur_px = await smartapi_client.fetch_ltp(
-                        api_key=live_api_key,
-                        exchange=opt_exch,
-                        tradingsymbol=p.symbol,
-                        symboltoken=opt_token,
-                    )
-                    is_long = p.side in ("BUY", "LONG")
-                    cur_pnl = round(((cur_px - p.entry_premium) if is_long else (p.entry_premium - cur_px)) * p.quantity, 2)
-                except Exception:
-                    pass
-        serialized_positions.append(
-            {
-                "id": p.id,
-                "env": p.execution_env,
-                "symbol": p.symbol,
-                "underlying": p.underlying,
-                "strategyName": p.strategy_name,
-                "side": p.side,
-                "quantity": p.quantity,
-                "entryPremium": p.entry_premium,
-                "currentPremium": cur_px,
-                "stopLossPrice": p.stop_loss_price,
-                "targetPrice": p.target_price,
-                "unrealizedPnlInr": cur_pnl,
-                "trailingSlActive": p.trailing_sl_active,
-                "openedAt": p.opened_at.isoformat(),
-            }
-        )
-
-    return {
-        "activeMode": cfg.active_mode,
-        "autoTradingEnabled": cfg.auto_trading_enabled,
-        "lastTickAt": cfg.last_tick_at.isoformat() if cfg.last_tick_at else None,
-        "lastTickSummary": cfg.last_tick_summary,
-        "smartApiConnected": smartapi_client.session.connected,
-        "openPositions": serialized_positions,
-        "recentTrades": [
-            {
-                "id": t.id,
-                "env": t.execution_env,
-                "symbol": t.symbol,
-                "strategyName": t.strategy_name,
-                "entryPrice": t.entry_price,
-                "exitPrice": t.exit_price,
-                "quantity": t.quantity,
-                "netPnlInr": t.net_pnl_inr,
-                "exitReason": t.exit_reason,
-                "closedAt": t.closed_at.isoformat(),
-            }
-            for t in recent_trades
-        ],
-    }
+    return await build_live_scheduler_status(db)
 
 
 @router.put("/scheduler/mode")
@@ -384,11 +315,18 @@ async def update_scheduler_mode(
     cfg = await get_or_create_scheduler_config(db)
     cfg.active_mode = body.active_mode
     cfg.auto_trading_enabled = body.auto_trading_enabled
+    if body.require_trade_approval is not None:
+        cfg.require_trade_approval = body.require_trade_approval
+    if body.use_fixed_sl is not None:
+        cfg.use_fixed_sl = body.use_fixed_sl
     db.add(
         AuditLog(
             actor="USER",
             action="SCHEDULER_MODE_UPDATED",
-            detail=f"Trading-day scheduler set to mode={body.active_mode}, auto_trading={body.auto_trading_enabled}.",
+            detail=(
+                f"Scheduler set to mode={body.active_mode}, auto_trading={body.auto_trading_enabled}, "
+                f"require_approval={cfg.require_trade_approval}, fixed_sl={cfg.use_fixed_sl}."
+            ),
             severity="INFO",
         )
     )
@@ -397,8 +335,28 @@ async def update_scheduler_mode(
     return {
         "activeMode": cfg.active_mode,
         "autoTradingEnabled": cfg.auto_trading_enabled,
+        "requireTradeApproval": cfg.require_trade_approval,
+        "useFixedSl": cfg.use_fixed_sl,
         "lastTickSummary": cfg.last_tick_summary,
     }
+
+
+@router.post("/scheduler/setups/{setup_id}/approve")
+async def approve_setup_endpoint(setup_id: str, db: AsyncSession = Depends(get_db)) -> dict:
+    try:
+        return await approve_pending_setup(db, setup_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/scheduler/setups/{setup_id}/reject")
+async def reject_setup_endpoint(setup_id: str, db: AsyncSession = Depends(get_db)) -> dict:
+    try:
+        return await reject_pending_setup(db, setup_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/scheduler/tick")

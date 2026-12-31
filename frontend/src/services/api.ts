@@ -301,9 +301,36 @@ export const backendApi = {
     request<{
       activeMode: 'DEMO' | 'PAPER' | 'LIVE';
       autoTradingEnabled: boolean;
+      requireTradeApproval: boolean;
+      useFixedSl: boolean;
       lastTickAt: string | null;
       lastTickSummary: string;
       smartApiConnected: boolean;
+      brokerSyncSource?: string;
+      brokerSummary?: {
+        totalRealizedInr: number;
+        totalUnrealizedInr: number;
+        totalNetPnlInr: number;
+        source: string;
+      };
+      pendingSetups?: {
+        id: string;
+        underlying: string;
+        marketSymbol: string;
+        strategyName: string;
+        direction: string;
+        contractSymbol: string;
+        exchange: string;
+        optionType: string;
+        quantity: number;
+        ltpAtSignal: number;
+        fixedSl: number;
+        targetPrice: number;
+        plannedRiskInr: number;
+        barTimestamp: string;
+        summaryText: string;
+        createdAt: string;
+      }[];
       openPositions: {
         id: string;
         env: 'DEMO' | 'PAPER' | 'LIVE';
@@ -319,11 +346,13 @@ export const backendApi = {
         unrealizedPnlInr: number;
         trailingSlActive: boolean;
         openedAt: string;
+        source?: string;
       }[];
       recentTrades: {
         id: string;
         env: 'DEMO' | 'PAPER' | 'LIVE';
         symbol: string;
+        underlying?: string;
         strategyName: string;
         entryPrice: number;
         exitPrice: number;
@@ -331,15 +360,45 @@ export const backendApi = {
         netPnlInr: number;
         exitReason: string;
         closedAt: string;
+        source?: string;
+      }[];
+      brokerFills?: {
+        orderId: string;
+        symbol: string;
+        underlying: string;
+        exchange: string;
+        side: string;
+        quantity: number;
+        fillPrice: number;
+        fillTime: string;
+        variety: string;
       }[];
     }>('/autotrade/scheduler/status'),
-  setSchedulerMode: (active_mode: 'DEMO' | 'PAPER' | 'LIVE', auto_trading_enabled = true) =>
-    request<{ activeMode: string; autoTradingEnabled: boolean; lastTickSummary: string }>(
-      '/autotrade/scheduler/mode',
-      {
-        method: 'PUT',
-        body: JSON.stringify({ active_mode, auto_trading_enabled }),
-      }
+  setSchedulerMode: (
+    active_mode: 'DEMO' | 'PAPER' | 'LIVE',
+    auto_trading_enabled = true,
+    require_trade_approval?: boolean,
+    use_fixed_sl?: boolean
+  ) =>
+    request<{
+      activeMode: string;
+      autoTradingEnabled: boolean;
+      requireTradeApproval: boolean;
+      useFixedSl: boolean;
+      lastTickSummary: string;
+    }>('/autotrade/scheduler/mode', {
+      method: 'PUT',
+      body: JSON.stringify({ active_mode, auto_trading_enabled, require_trade_approval, use_fixed_sl }),
+    }),
+  approvePendingSetup: (setupId: string) =>
+    request<{ status: string; contract: string; entryPrice: number; stopLoss: number; target: number }>(
+      `/autotrade/scheduler/setups/${encodeURIComponent(setupId)}/approve`,
+      { method: 'POST' }
+    ),
+  rejectPendingSetup: (setupId: string) =>
+    request<{ id: string; status: string }>(
+      `/autotrade/scheduler/setups/${encodeURIComponent(setupId)}/reject`,
+      { method: 'POST' }
     ),
   triggerSchedulerTick: (mode?: 'DEMO' | 'PAPER' | 'LIVE') =>
     request<unknown>(`/autotrade/scheduler/tick${mode ? `?mode=${mode}` : ''}`, { method: 'POST' }),

@@ -230,12 +230,13 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
         assert upd.json()["activeMode"] == "PAPER"
 
         async with factory() as db:
-            # 2. Trading-day tick in PAPER mode opens VWAP Pullback position automatically
+            # 2. Trading-day tick in PAPER mode opens VWAP Pullback position automatically when auto_approve=True
             res_open = await run_trading_day_tick(
                 db,
                 override_mode="PAPER",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+                auto_approve=True,
             )
             assert res_open["executed"] is True
             assert res_open["openedCount"] >= 1
@@ -246,6 +247,7 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
                 override_mode="PAPER",
                 now_ist=weekday_close,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+                auto_approve=True,
             )
             assert res_close["closedCount"] >= 1
 
@@ -255,6 +257,7 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
                 override_mode="DEMO",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+                auto_approve=True,
             )
             assert res_demo["executed"] is True
             assert res_demo["mode"] == "DEMO"
@@ -266,6 +269,7 @@ async def test_trading_day_scheduler_every_mode_open_and_autoclose():
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": vwap_bars},
+                auto_approve=True,
             )
             assert res_live["openedCount"] == 0
             assert res_live["markets"]["NIFTY 50"]["status"] == "AWAITING_SMARTAPI_AUTH"
@@ -440,6 +444,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+                auto_approve=True,
             )
             assert res_small["openedCount"] == 0
             assert res_small["markets"]["NIFTY 50"]["status"] == "RISK_TOO_SMALL_FOR_1_LOT"
@@ -455,6 +460,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": [], "SENSEX": sensex_bars},
+                auto_approve=True,
             )
             assert res_sensex["markets"]["SENSEX"]["status"] == "LIVE_ORDER_REJECTED"  # Reached placeOrder & checked mock getOrderBook!
 
@@ -468,6 +474,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": [], "SENSEX": sensex_bars},
+                auto_approve=True,
             )
             assert res_capped["openedCount"] == 0
             assert res_capped["markets"]["SENSEX"]["status"] == "DAILY_TRADE_LIMIT_REACHED"
@@ -483,6 +490,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+                auto_approve=True,
             )
             assert res_rej["openedCount"] == 0
             assert res_rej["markets"]["NIFTY 50"]["status"] == "LIVE_ORDER_REJECTED"
@@ -508,6 +516,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+                auto_approve=True,
             )
             assert res_fill["openedCount"] == 1
             assert res_fill["markets"]["NIFTY 50"]["contract"] == "NIFTY17DEC261000CE"
@@ -532,6 +541,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars, "SENSEX": []},
+                auto_approve=True,
             )
             assert res_sl_exit["closedCount"] == 1
             assert res_sl_exit["markets"]["NIFTY 50"]["exitReason"] == "SL_HIT"
@@ -554,6 +564,7 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
                 override_mode="LIVE",
                 now_ist=weekday_morning,
                 candles_by_symbol={"NIFTY 50": vwap_bars_2, "SENSEX": []},
+                auto_approve=True,
             )
             assert res_fill2["openedCount"] == 1
 
@@ -569,6 +580,102 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
         assert len(canceled_orders) == 1
         assert placed_payloads[-1]["transactiontype"] == "SELL"
         assert placed_payloads[-1]["ordertype"] == "MARKET"
+
+        # 6. Verify default require_trade_approval=True & use_fixed_sl=True + SmartAPI getPosition/getTradeBook sync
+        placed_payloads.clear()
+        vwap_bars_3 = [*vwap_bars[:-1], {**vwap_bars[-1], "timestamp": "2026-12-14 11:00"}]
+        async with factory() as db:
+            risk = await get_or_create_today_risk(db, "LIVE")
+            risk.daily_trades_count = 0
+            risk.realized_pnl_inr = 0.0
+            await db.commit()
+            res_pending = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars_3, "SENSEX": []},
+            )
+            assert res_pending["openedCount"] == 0
+            assert res_pending["markets"]["NIFTY 50"]["status"] == "PENDING_USER_APPROVAL"
+            setup_id = res_pending["markets"]["NIFTY 50"]["setupId"]
+
+        st_pend = await client.get("/api/v1/autotrade/scheduler/status")
+        assert len(st_pend.json()["pendingSetups"]) == 1
+        assert st_pend.json()["requireTradeApproval"] is True
+        assert st_pend.json()["useFixedSl"] is True
+
+        app_res = await client.post(f"/api/v1/autotrade/scheduler/setups/{setup_id}/approve")
+        assert app_res.status_code == 200
+        assert app_res.json()["status"] == "OPENED"
+        fixed_sl_initial = app_res.json()["stopLoss"]
+
+        # Price rises above entry -> Fixed SL must remain unchanged when use_fixed_sl=True
+        ltp_state["price"] = 105.0
+        async with factory() as db:
+            await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=weekday_morning,
+                candles_by_symbol={"NIFTY 50": vwap_bars_3, "SENSEX": []},
+            )
+
+        async def mock_fetch_positions(api_key: str):
+            return [
+                {
+                    "tradingsymbol": "NIFTY17DEC261000CE",
+                    "exchange": "NFO",
+                    "symboltoken": "41001",
+                    "netqty": "75",
+                    "buyqty": "75",
+                    "sellqty": "0",
+                    "buyavgprice": "86.0",
+                    "sellavgprice": "0.0",
+                    "ltp": "105.0",
+                    "realised": "0.0",
+                    "unrealised": "1425.0",
+                    "pnl": "1425.0",
+                },
+                {
+                    "tradingsymbol": "SENSEX18DEC261000CE",
+                    "exchange": "BFO",
+                    "symboltoken": "51001",
+                    "netqty": "0",
+                    "buyqty": "20",
+                    "sellqty": "20",
+                    "buyavgprice": "200.0",
+                    "sellavgprice": "185.0",
+                    "ltp": "185.0",
+                    "realised": "-300.0",
+                    "unrealised": "0.0",
+                    "pnl": "-300.0",
+                },
+            ]
+
+        async def mock_fetch_trade_book(api_key: str):
+            return [
+                {
+                    "orderid": "TB-1",
+                    "tradingsymbol": "SENSEX18DEC261000CE",
+                    "exchange": "BFO",
+                    "transactiontype": "SELL",
+                    "filledshares": "20",
+                    "fillprice": "185.0",
+                    "filltime": "10:12:00",
+                    "variety": "STOPLOSS",
+                }
+            ]
+
+        monkeypatch.setattr(smartapi_client, "fetch_positions", mock_fetch_positions)
+        monkeypatch.setattr(smartapi_client, "fetch_trade_book", mock_fetch_trade_book)
+        st_sync = await client.get("/api/v1/autotrade/scheduler/status")
+        sync_body = st_sync.json()
+        assert sync_body["brokerSyncSource"] == "ANGELONE_SMARTAPI"
+        assert sync_body["openPositions"][0]["stopLossPrice"] == fixed_sl_initial
+        assert sync_body["brokerSummary"]["totalUnrealizedInr"] == 1425.0
+        assert sync_body["brokerSummary"]["totalRealizedInr"] == -300.0
+        assert sync_body["recentTrades"][0]["entryPrice"] == 200.0
+        assert sync_body["recentTrades"][0]["exitPrice"] == 185.0
+        assert sync_body["brokerFills"][0]["fillPrice"] == 185.0
 
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None

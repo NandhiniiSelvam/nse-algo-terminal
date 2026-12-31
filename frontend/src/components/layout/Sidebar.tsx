@@ -19,7 +19,8 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Home', icon: <LayoutDashboard className="h-4 w-4" /> },
-  { to: '/terminal', label: 'Live Trading', icon: <CandlestickChart className="h-4 w-4" /> },
+  { to: '/nifty', label: 'NIFTY 50', icon: <CandlestickChart className="h-4 w-4" /> },
+  { to: '/sensex', label: 'SENSEX', icon: <CandlestickChart className="h-4 w-4" /> },
   { to: '/marketplace', label: 'Strategies', icon: <Target className="h-4 w-4" /> },
   { to: '/backtest', label: 'Backtest', icon: <FileSpreadsheet className="h-4 w-4" /> },
   { to: '/settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },

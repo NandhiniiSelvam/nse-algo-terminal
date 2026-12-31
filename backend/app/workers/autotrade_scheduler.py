@@ -30,6 +30,7 @@ from app.db.models import (
     BrokerCredential,
     Notification,
     Order,
+    PendingTradeSetup,
     Position,
     Strategy,
     Trade,
@@ -74,6 +75,8 @@ async def get_or_create_scheduler_config(db: AsyncSession, email: Optional[str] 
             user_email=op_email,
             active_mode=default_mode,
             auto_trading_enabled=True,
+            require_trade_approval=True,
+            use_fixed_sl=True,
             last_tick_summary="Scheduler ready for NSE/BSE trading days.",
         )
         db.add(cfg)
@@ -194,6 +197,27 @@ async def _execute_position_exit(
                 if raise_on_broker_error:
                     raise RuntimeError(str(exc)) from exc
 
+        # Reconcile exact broker exit fill price from getPosition when flat
+        try:
+            pos_after = await smartapi_client.fetch_positions(api_key=live_api_key)
+            matched_after = [
+                bp for bp in pos_after
+                if str(bp.get("tradingsymbol", "")).upper() == open_pos.symbol.upper()
+            ]
+            if matched_after:
+                bp0 = matched_after[0]
+                if int(float(bp0.get("netqty") or 0)) == 0:
+                    broker_exit = float(bp0.get("sellavgprice") if is_long else bp0.get("buyavgprice") or 0)
+                    if broker_exit > 0:
+                        exit_price = round(broker_exit, 2)
+                        realized_pnl = round(
+                            ((exit_price - open_pos.entry_premium) if is_long else (open_pos.entry_premium - exit_price))
+                            * open_pos.quantity,
+                            2,
+                        )
+        except Exception:
+            pass
+
     db.add(
         Trade(
             id=f"trd-{uuid.uuid4().hex[:10]}",
@@ -239,8 +263,80 @@ async def _execute_position_exit(
 
 
 async def manual_close_position(db: AsyncSession, position_id: str) -> Dict[str, Any]:
-    """Closes an active autonomous position immediately on Angel One (cancels SL + places MARKET exit)."""
+    """Closes an active autonomous OR SmartAPI-discovered position immediately on Angel One."""
     async with _tick_lock:
+        if position_id.startswith("broker:"):
+            parts = position_id.split(":", 3)
+            if len(parts) != 4:
+                raise LookupError("Invalid broker position identifier.")
+            _, opt_exch, tradingsymbol, opt_token = parts
+            live_api_key = await _ensure_live_smartapi_session(db)
+            if not (live_api_key and smartapi_client.session.connected):
+                raise RuntimeError("Angel One SmartAPI is not connected.")
+            broker_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+            matched = next(
+                (bp for bp in broker_positions if str(bp.get("tradingsymbol", "")).upper() == tradingsymbol.upper()),
+                None,
+            )
+            if matched is None or int(float(matched.get("netqty") or 0)) == 0:
+                raise LookupError(f"{tradingsymbol} is already flat on Angel One.")
+            net_qty = int(float(matched.get("netqty") or 0))
+            exit_side = "SELL" if net_qty > 0 else "BUY"
+            qty = abs(net_qty)
+            try:
+                order_book = await smartapi_client.fetch_order_book(api_key=live_api_key)
+                for ob in order_book:
+                    if (
+                        str(ob.get("tradingsymbol", "")).upper() == tradingsymbol.upper()
+                        and str(ob.get("status", "")).lower() in ("open", "trigger pending")
+                    ):
+                        oid = str(ob.get("orderid") or "")
+                        var = str(ob.get("variety") or "STOPLOSS")
+                        if oid:
+                            try:
+                                await smartapi_client.cancel_order(api_key=live_api_key, order_id=oid, variety=var)
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+
+            exit_resp = await smartapi_client.place_order(
+                api_key=live_api_key,
+                payload={
+                    "variety": "NORMAL",
+                    "tradingsymbol": tradingsymbol,
+                    "symboltoken": str(matched.get("symboltoken") or opt_token),
+                    "transactiontype": exit_side,
+                    "exchange": str(matched.get("exchange") or opt_exch),
+                    "ordertype": "MARKET",
+                    "producttype": str(matched.get("producttype") or "INTRADAY"),
+                    "duration": "DAY",
+                    "price": "0",
+                    "quantity": str(qty),
+                },
+            )
+            if not exit_resp.get("status"):
+                raise RuntimeError(str(exit_resp.get("message") or exit_resp))
+            ltp_now = float(matched.get("ltp") or matched.get("buyavgprice") or 0)
+            pnl_now = float(matched.get("pnl") or matched.get("unrealised") or 0)
+            db.add(
+                AuditLog(
+                    actor="USER",
+                    action="BROKER_POSITION_CLOSED",
+                    detail=f"Manually closed SmartAPI position {tradingsymbol} qty={qty} @ ~₹{ltp_now}",
+                    severity="INFO",
+                )
+            )
+            await db.commit()
+            return {
+                "closed": True,
+                "id": position_id,
+                "symbol": tradingsymbol,
+                "exitPrice": round(ltp_now, 2),
+                "netPnlInr": round(pnl_now, 2),
+                "exitReason": "MANUAL_CLOSE_BY_USER",
+            }
+
         res = await db.execute(select(Position).where(Position.id == position_id))
         open_pos = res.scalar_one_or_none()
         if open_pos is None:
@@ -307,6 +403,550 @@ async def manual_close_position(db: AsyncSession, position_id: str) -> Dict[str,
         }
 
 
+async def _place_and_record_entry(
+    db: AsyncSession,
+    *,
+    mode: str,
+    symbol: str,
+    underlying_key: str,
+    strategy_name: str,
+    direction: str,
+    live_api_key: Optional[str],
+    contract: Optional[Dict[str, Any]],
+    order_qty: int,
+    order_entry: float,
+    order_sl: float,
+    order_target: float,
+    sl_pts: float,
+    rr: float,
+    lots: int,
+    planned_risk: float,
+    dup_hash: str,
+    use_fixed_sl: bool,
+    risk: Any,
+) -> Dict[str, Any]:
+    """Places LIVE Angel One entry + Fixed STOPLOSS_LIMIT (or PAPER/DEMO fill) and records Order & Position."""
+    broker_verified = False
+    broker_order_id = f"{mode}-{uuid.uuid4().hex[:6].upper()}"
+    order_symbol = symbol
+    order_side = direction
+    order_option_type = "SPOT"
+    order_expiry = "INTRADAY"
+    order_meta_json: Dict[str, Any] = {}
+
+    if mode == "LIVE":
+        assert live_api_key and contract is not None
+        entry_payload = {
+            "variety": "NORMAL",
+            "tradingsymbol": contract["symbol"],
+            "symboltoken": contract["token"],
+            "transactiontype": "BUY",
+            "exchange": contract["exchange"],
+            "ordertype": "MARKET",
+            "producttype": "INTRADAY",
+            "duration": "DAY",
+            "price": "0",
+            "quantity": str(order_qty),
+        }
+        entry_resp = await smartapi_client.place_order(api_key=live_api_key, payload=entry_payload)
+        if not entry_resp.get("status"):
+            raise RuntimeError(entry_resp.get("message") or "Angel One rejected entry order")
+        broker_order_id = str((entry_resp.get("data") or {}).get("orderid") or broker_order_id)
+
+        order_book = await smartapi_client.fetch_order_book(api_key=live_api_key)
+        matched_order = next((o for o in order_book if str(o.get("orderid")) == broker_order_id), None)
+        if matched_order is not None:
+            b_status = str(matched_order.get("status", "")).lower()
+            if b_status in ("rejected", "cancelled"):
+                reason = str(matched_order.get("text") or f"Order {b_status} by broker")
+                db.add(
+                    AuditLog(
+                        actor="AUTOTRADE_SCHEDULER",
+                        action="LIVE_ORDER_REJECTED",
+                        detail=f"Angel One {b_status} {contract['symbol']} (#{broker_order_id}): {reason}",
+                        severity="ERROR",
+                    )
+                )
+                return {"status": "LIVE_ORDER_REJECTED", "detail": reason}
+            avg_px = float(matched_order.get("averageprice") or 0)
+            if avg_px > 0:
+                order_entry = round(avg_px, 2)
+                order_sl = _round_tick(max(0.05, order_entry - sl_pts))
+                order_target = _round_tick(order_entry + sl_pts * rr)
+
+        sl_limit_px = _sl_limit_price(order_sl)
+        sl_payload = {
+            "variety": "STOPLOSS",
+            "tradingsymbol": contract["symbol"],
+            "symboltoken": contract["token"],
+            "transactiontype": "SELL",
+            "exchange": contract["exchange"],
+            "ordertype": "STOPLOSS_LIMIT",
+            "producttype": "INTRADAY",
+            "duration": "DAY",
+            "price": f"{sl_limit_px:.2f}",
+            "triggerprice": f"{order_sl:.2f}",
+            "quantity": str(order_qty),
+        }
+        sl_resp = await smartapi_client.place_order(api_key=live_api_key, payload=sl_payload)
+        sl_order_id = str((sl_resp.get("data") or {}).get("orderid") or "") if sl_resp.get("status") else ""
+        if not sl_order_id:
+            db.add(
+                AuditLog(
+                    actor="AUTOTRADE_SCHEDULER",
+                    action="LIVE_SL_ARM_FAILED",
+                    detail=f"Angel One SL order warning for {contract['symbol']}: {sl_resp}",
+                    severity="WARN",
+                )
+            )
+
+        broker_verified = True
+        order_symbol = contract["symbol"]
+        order_side = "BUY"
+        order_option_type = contract.get("option_type", "CE" if direction == "BUY" else "PE")
+        order_expiry = contract["expiry"]
+        order_meta_json = {
+            "symboltoken": contract["token"],
+            "exchange": contract["exchange"],
+            "strike": contract.get("strike", 0.0),
+            "slOrderId": sl_order_id,
+        }
+
+    strat_id = "strat-vwap-pullback" if strategy_name == "VWAP Pullback" else "strat-1h-breakout"
+    db.add(
+        Order(
+            id=f"ord-{uuid.uuid4().hex[:10]}",
+            execution_env=mode,
+            broker_order_id=broker_order_id,
+            strategy_id=strat_id,
+            strategy_name=strategy_name,
+            symbol=order_symbol,
+            side=order_side,
+            order_type="MARKET" if mode == "LIVE" else "LIMIT",
+            quantity=order_qty,
+            filled_qty=order_qty,
+            price=order_entry,
+            trigger_price=order_sl,
+            stage="FILLED_SL_ARMED",
+            trade_quality_score=85,
+            duplicate_guard_hash=dup_hash,
+        )
+    )
+    pos = Position(
+        id=f"pos-{uuid.uuid4().hex[:10]}",
+        execution_env=mode,
+        strategy_id=strat_id,
+        strategy_name=strategy_name,
+        symbol=order_symbol,
+        underlying=underlying_key,
+        option_type=order_option_type,
+        expiry=order_expiry,
+        side=order_side,
+        quantity=order_qty,
+        lots=lots,
+        entry_premium=order_entry,
+        current_premium=order_entry,
+        stop_loss_price=order_sl,
+        target_price=order_target,
+        trailing_sl_active=(not use_fixed_sl) and (strategy_name == "VWAP Pullback"),
+        planned_risk_inr=planned_risk,
+        unrealized_pnl_inr=0.0,
+        exit_status="OPEN",
+        greeks_json=order_meta_json,
+        broker_verified=broker_verified,
+    )
+    db.add(pos)
+    risk.open_positions_count += 1
+    risk.daily_trades_count += 1
+    risk.open_position_exposure_inr = round(risk.open_position_exposure_inr + planned_risk, 2)
+    db.add(
+        AuditLog(
+            actor="AUTOTRADE_SCHEDULER",
+            action="AUTO_TRADE_OPENED",
+            detail=f"[{mode}] Opened {order_side} {order_qty} {order_symbol} @ ₹{order_entry} via {strategy_name} (Fixed SL ₹{order_sl})",
+            severity="INFO",
+        )
+    )
+    db.add(
+        Notification(
+            severity="SUCCESS",
+            category="TRADE_ENTRY",
+            title=f"[{mode}] Opened {order_symbol} ({strategy_name})",
+            message=f"{order_side} {order_qty} @ ₹{order_entry} | Fixed SL ₹{order_sl} · Target ₹{order_target}",
+        )
+    )
+    return {
+        "status": "OPENED",
+        "positionId": pos.id,
+        "contract": order_symbol,
+        "strategy": strategy_name,
+        "direction": order_side,
+        "entryPrice": order_entry,
+        "stopLoss": order_sl,
+        "target": order_target,
+        "quantity": order_qty,
+    }
+
+
+async def approve_pending_setup(db: AsyncSession, setup_id: str) -> Dict[str, Any]:
+    """Executes a user-approved pending setup with Angel One MARKET buy + Fixed STOPLOSS_LIMIT."""
+    async with _tick_lock:
+        res = await db.execute(select(PendingTradeSetup).where(PendingTradeSetup.id == setup_id))
+        setup = res.scalar_one_or_none()
+        if setup is None:
+            raise LookupError("Setup not found.")
+        if setup.status != "PENDING":
+            raise RuntimeError(f"Setup is already {setup.status}.")
+
+        sched_cfg = await get_or_create_scheduler_config(db)
+        mode = setup.execution_env
+        risk = await get_or_create_today_risk(db, mode)  # type: ignore[arg-type]
+        if risk.emergency_shutdown_active:
+            raise RuntimeError("Daily ₹800 loss limit active — trading paused.")
+        if risk.daily_trades_count >= risk.daily_trade_limit:
+            raise RuntimeError(f"Daily trade limit ({risk.daily_trade_limit}/day) reached.")
+
+        existing_pos = await db.execute(
+            select(Position).where(Position.execution_env == mode, Position.underlying == setup.underlying)
+        )
+        if existing_pos.scalar_one_or_none() is not None:
+            raise RuntimeError(f"Already holding an open {setup.underlying} position.")
+
+        cap_res = await db.execute(
+            select(UserCapitalConfig).where(UserCapitalConfig.user_email == get_settings().DEFAULT_OPERATOR_EMAIL)
+        )
+        cap_cfg = cap_res.scalar_one_or_none()
+        saved_capital = cap_cfg.saved_capital_inr if cap_cfg else 10000.0
+
+        live_api_key: Optional[str] = None
+        entry_px = setup.ltp_at_signal
+        sl_px = setup.fixed_sl
+        target_px = setup.target_price
+        sl_pts = round(max(2.0, abs(entry_px - sl_px)), 2)
+        rr = 2.5 if setup.strategy_name == "VWAP Pullback" else 2.0
+        qty = setup.quantity
+
+        if mode == "LIVE":
+            live_api_key = await _ensure_live_smartapi_session(db)
+            if not (live_api_key and smartapi_client.session.connected):
+                raise RuntimeError("Angel One SmartAPI is not connected. Reconnect in Settings first.")
+            if setup.option_type in ("CE", "PE"):
+                fresh_ltp = await smartapi_client.fetch_ltp(
+                    api_key=live_api_key,
+                    exchange=setup.exchange,
+                    tradingsymbol=setup.contract_symbol,
+                    symboltoken=setup.symbol_token,
+                )
+                if fresh_ltp * qty > saved_capital:
+                    raise RuntimeError(f"Updated 1-lot cost ₹{fresh_ltp * qty:,.2f} exceeds capital ₹{saved_capital:,.2f}.")
+                entry_px = fresh_ltp
+                sl_px = _round_tick(max(0.05, entry_px - sl_pts))
+                target_px = _round_tick(entry_px + sl_pts * rr)
+
+        contract = {
+            "symbol": setup.contract_symbol,
+            "token": setup.symbol_token,
+            "exchange": setup.exchange,
+            "expiry": setup.expiry,
+            "strike": setup.strike,
+            "option_type": setup.option_type,
+        }
+        outcome = await _place_and_record_entry(
+            db,
+            mode=mode,
+            symbol=setup.market_symbol,
+            underlying_key=setup.underlying,
+            strategy_name=setup.strategy_name,
+            direction=setup.direction,
+            live_api_key=live_api_key,
+            contract=contract,
+            order_qty=qty,
+            order_entry=entry_px,
+            order_sl=sl_px,
+            order_target=target_px,
+            sl_pts=sl_pts,
+            rr=rr,
+            lots=setup.lots,
+            planned_risk=setup.planned_risk_inr,
+            dup_hash=setup.dup_hash,
+            use_fixed_sl=sched_cfg.use_fixed_sl,
+            risk=risk,
+        )
+        if outcome["status"] != "OPENED":
+            setup.status = "EXPIRED"
+            setup.resolved_at = datetime.now(timezone.utc)
+            await db.commit()
+            raise RuntimeError(outcome.get("detail") or outcome["status"])
+
+        setup.status = "EXECUTED"
+        setup.resolved_at = datetime.now(timezone.utc)
+        await db.commit()
+        return outcome
+
+
+async def reject_pending_setup(db: AsyncSession, setup_id: str) -> Dict[str, Any]:
+    res = await db.execute(select(PendingTradeSetup).where(PendingTradeSetup.id == setup_id))
+    setup = res.scalar_one_or_none()
+    if setup is None:
+        raise LookupError("Setup not found.")
+    setup.status = "SKIPPED"
+    setup.resolved_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"id": setup_id, "status": "SKIPPED"}
+
+
+async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
+    """
+    Returns real-time scheduler & Angel One SmartAPI status, syncing open positions,
+    today's previous/squared-off trades, and exact execution fills directly from SmartAPI.
+    """
+    cfg = await get_or_create_scheduler_config(db)
+    pos_res = await db.execute(select(Position).where(Position.execution_env == cfg.active_mode))
+    db_positions = pos_res.scalars().all()
+    trd_res = await db.execute(
+        select(Trade).where(Trade.execution_env == cfg.active_mode).order_by(Trade.closed_at.desc()).limit(20)
+    )
+    db_trades = trd_res.scalars().all()
+    pending_res = await db.execute(
+        select(PendingTradeSetup)
+        .where(PendingTradeSetup.execution_env == cfg.active_mode, PendingTradeSetup.status == "PENDING")
+        .order_by(PendingTradeSetup.created_at.desc())
+    )
+    pending_setups = pending_res.scalars().all()
+
+    live_api_key: Optional[str] = None
+    if cfg.active_mode == "LIVE":
+        live_api_key = await _ensure_live_smartapi_session(db)
+
+    smartapi_positions: List[Dict[str, Any]] = []
+    smartapi_orders: List[Dict[str, Any]] = []
+    smartapi_fills: List[Dict[str, Any]] = []
+    broker_sync_source = "LOCAL_DB"
+
+    if live_api_key and smartapi_client.session.connected:
+        try:
+            smartapi_positions = await smartapi_client.fetch_positions(api_key=live_api_key)
+            broker_sync_source = "ANGELONE_SMARTAPI"
+        except Exception:
+            smartapi_positions = []
+        try:
+            smartapi_orders = await smartapi_client.fetch_order_book(api_key=live_api_key)
+        except Exception:
+            smartapi_orders = []
+        try:
+            smartapi_fills = await smartapi_client.fetch_trade_book(api_key=live_api_key)
+        except Exception:
+            smartapi_fills = []
+
+    def _infer_underlying(sym: str) -> str:
+        up = sym.upper()
+        if "SENSEX" in up:
+            return "SENSEX"
+        if "NIFTY" in up:
+            return "NIFTY"
+        return "OTHER"
+
+    db_by_sym = {p.symbol.upper(): p for p in db_positions}
+    open_sl_by_sym: Dict[str, float] = {}
+    for ob in smartapi_orders:
+        if (
+            str(ob.get("status", "")).lower() in ("open", "trigger pending")
+            and "SL" in str(ob.get("ordertype", "")).upper()
+        ):
+            trig = float(ob.get("triggerprice") or 0)
+            if trig > 0:
+                open_sl_by_sym[str(ob.get("tradingsymbol", "")).upper()] = trig
+
+    serialized_positions: List[Dict[str, Any]] = []
+    seen_open_syms: set[str] = set()
+    broker_closed_trades: List[Dict[str, Any]] = []
+    total_realized = 0.0
+    total_unrealized = 0.0
+
+    for bp in smartapi_positions:
+        sym = str(bp.get("tradingsymbol") or "")
+        sym_up = sym.upper()
+        und = _infer_underlying(sym)
+        if und == "OTHER":
+            continue
+        net_qty = int(float(bp.get("netqty") or 0))
+        buy_qty = int(float(bp.get("buyqty") or 0))
+        sell_qty = int(float(bp.get("sellqty") or 0))
+        buy_avg = round(float(bp.get("buyavgprice") or 0), 2)
+        sell_avg = round(float(bp.get("sellavgprice") or 0), 2)
+        realised_v = round(float(bp.get("realised") or 0), 2)
+        unrealised_v = round(float(bp.get("unrealised") or 0), 2)
+        pnl_v = round(float(bp.get("pnl") or (realised_v + unrealised_v)), 2)
+
+        if net_qty != 0:
+            seen_open_syms.add(sym_up)
+            ltp_v = round(float(bp.get("ltp") or 0), 2)
+            tok = str(bp.get("symboltoken") or "")
+            exch = str(bp.get("exchange") or ("BFO" if und == "SENSEX" else "NFO"))
+            if live_api_key and tok:
+                try:
+                    ltp_v = await smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=exch,
+                        tradingsymbol=sym,
+                        symboltoken=tok,
+                    )
+                except Exception:
+                    pass
+            entry_v = buy_avg if net_qty > 0 else sell_avg
+            if ltp_v > 0 and entry_v > 0:
+                live_unrl = round(((ltp_v - entry_v) if net_qty > 0 else (entry_v - ltp_v)) * abs(net_qty), 2)
+            else:
+                live_unrl = unrealised_v
+            total_unrealized = round(total_unrealized + live_unrl, 2)
+            total_realized = round(total_realized + realised_v, 2)
+            tracked = db_by_sym.get(sym_up)
+            serialized_positions.append(
+                {
+                    "id": tracked.id if tracked else f"broker:{exch}:{sym}:{tok}",
+                    "env": cfg.active_mode,
+                    "symbol": sym,
+                    "underlying": und,
+                    "strategyName": tracked.strategy_name if tracked else "Angel One Live",
+                    "side": "BUY" if net_qty > 0 else "SELL",
+                    "quantity": abs(net_qty),
+                    "entryPremium": entry_v,
+                    "currentPremium": ltp_v,
+                    "stopLossPrice": tracked.stop_loss_price if tracked else open_sl_by_sym.get(sym_up, 0.0),
+                    "targetPrice": tracked.target_price if tracked else 0.0,
+                    "unrealizedPnlInr": live_unrl,
+                    "trailingSlActive": tracked.trailing_sl_active if tracked else False,
+                    "openedAt": tracked.opened_at.isoformat() if tracked else datetime.now(timezone.utc).isoformat(),
+                    "source": "ANGELONE_SMARTAPI",
+                }
+            )
+        elif buy_qty > 0 or sell_qty > 0:
+            total_realized = round(total_realized + (realised_v if realised_v != 0 else pnl_v), 2)
+            qty_closed = max(buy_qty, sell_qty)
+            exact_pnl = realised_v if realised_v != 0 else pnl_v
+            broker_closed_trades.append(
+                {
+                    "id": f"broker-closed-{sym_up}",
+                    "env": cfg.active_mode,
+                    "symbol": sym,
+                    "underlying": und,
+                    "strategyName": db_by_sym[sym_up].strategy_name if sym_up in db_by_sym else "Angel One Position",
+                    "entryPrice": buy_avg,
+                    "exitPrice": sell_avg,
+                    "quantity": qty_closed,
+                    "netPnlInr": exact_pnl,
+                    "exitReason": "ANGELONE_EXECUTED",
+                    "closedAt": datetime.now(timezone.utc).isoformat(),
+                    "source": "ANGELONE_SMARTAPI",
+                }
+            )
+
+    # Also expose any local DB positions if broker didn't report them (PAPER/DEMO or offline)
+    if broker_sync_source != "ANGELONE_SMARTAPI":
+        for p in db_positions:
+            if p.symbol.upper() in seen_open_syms:
+                continue
+            total_unrealized = round(total_unrealized + p.unrealized_pnl_inr, 2)
+            serialized_positions.append(
+                {
+                    "id": p.id,
+                    "env": p.execution_env,
+                    "symbol": p.symbol,
+                    "underlying": p.underlying,
+                    "strategyName": p.strategy_name,
+                    "side": p.side,
+                    "quantity": p.quantity,
+                    "entryPremium": p.entry_premium,
+                    "currentPremium": p.current_premium,
+                    "stopLossPrice": p.stop_loss_price,
+                    "targetPrice": p.target_price,
+                    "unrealizedPnlInr": p.unrealized_pnl_inr,
+                    "trailingSlActive": p.trailing_sl_active,
+                    "openedAt": p.opened_at.isoformat(),
+                    "source": "LOCAL_DB",
+                }
+            )
+
+    if broker_sync_source == "ANGELONE_SMARTAPI":
+        recent_trades_out = broker_closed_trades
+    else:
+        recent_trades_out = [
+            {
+                "id": t.id,
+                "env": t.execution_env,
+                "symbol": t.symbol,
+                "underlying": _infer_underlying(t.symbol),
+                "strategyName": t.strategy_name,
+                "entryPrice": t.entry_price,
+                "exitPrice": t.exit_price,
+                "quantity": t.quantity,
+                "netPnlInr": t.net_pnl_inr,
+                "exitReason": t.exit_reason,
+                "closedAt": t.closed_at.isoformat(),
+                "source": "LOCAL_DB",
+            }
+            for t in db_trades
+        ]
+        total_realized = round(sum(t.net_pnl_inr for t in db_trades), 2)
+
+    formatted_fills = [
+        {
+            "orderId": str(f.get("orderid") or f.get("tradeid") or ""),
+            "symbol": str(f.get("tradingsymbol") or ""),
+            "underlying": _infer_underlying(str(f.get("tradingsymbol") or "")),
+            "exchange": str(f.get("exchange") or ""),
+            "side": str(f.get("transactiontype") or ""),
+            "quantity": int(float(f.get("filledshares") or f.get("quantity") or 0)),
+            "fillPrice": round(float(f.get("fillprice") or f.get("price") or 0), 2),
+            "fillTime": str(f.get("filltime") or ""),
+            "variety": str(f.get("variety") or ""),
+        }
+        for f in smartapi_fills
+        if _infer_underlying(str(f.get("tradingsymbol") or "")) in ("NIFTY", "SENSEX")
+    ]
+
+    return {
+        "activeMode": cfg.active_mode,
+        "autoTradingEnabled": cfg.auto_trading_enabled,
+        "requireTradeApproval": cfg.require_trade_approval,
+        "useFixedSl": cfg.use_fixed_sl,
+        "lastTickAt": cfg.last_tick_at.isoformat() if cfg.last_tick_at else None,
+        "lastTickSummary": cfg.last_tick_summary,
+        "smartApiConnected": smartapi_client.session.connected,
+        "brokerSyncSource": broker_sync_source,
+        "brokerSummary": {
+            "totalRealizedInr": round(total_realized, 2),
+            "totalUnrealizedInr": round(total_unrealized, 2),
+            "totalNetPnlInr": round(total_realized + total_unrealized, 2),
+            "source": broker_sync_source,
+        },
+        "pendingSetups": [
+            {
+                "id": s.id,
+                "underlying": s.underlying,
+                "marketSymbol": s.market_symbol,
+                "strategyName": s.strategy_name,
+                "direction": s.direction,
+                "contractSymbol": s.contract_symbol,
+                "exchange": s.exchange,
+                "optionType": s.option_type,
+                "quantity": s.quantity,
+                "ltpAtSignal": s.ltp_at_signal,
+                "fixedSl": s.fixed_sl,
+                "targetPrice": s.target_price,
+                "plannedRiskInr": s.planned_risk_inr,
+                "barTimestamp": s.bar_timestamp,
+                "summaryText": s.summary_text,
+                "createdAt": s.created_at.isoformat(),
+            }
+            for s in pending_setups
+        ],
+        "openPositions": serialized_positions,
+        "recentTrades": recent_trades_out,
+        "brokerFills": formatted_fills,
+    }
+
+
 async def run_trading_day_tick(
     db: AsyncSession,
     *,
@@ -314,6 +954,7 @@ async def run_trading_day_tick(
     now_ist: Optional[datetime] = None,
     candles_by_symbol: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     ignore_market_hours: bool = False,
+    auto_approve: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Executes one full autonomous cycle across NIFTY 50 & SENSEX for the active execution mode.
@@ -329,6 +970,7 @@ async def run_trading_day_tick(
         mode: Literal["DEMO", "PAPER", "LIVE"] = override_mode or (
             sched_cfg.active_mode if sched_cfg.active_mode in ("DEMO", "PAPER", "LIVE") else "PAPER"
         )  # type: ignore[assignment]
+        should_auto_execute = (not sched_cfg.require_trade_approval) if auto_approve is None else auto_approve
 
         if not ignore_market_hours and not _is_trading_window(current_ist):
             msg = f"Outside trading hours ({current_ist.strftime('%a %H:%M IST')}). Scans Mon–Fri 09:45–15:25 IST."
@@ -448,7 +1090,7 @@ async def run_trading_day_tick(
                     except Exception:
                         pass
 
-                if not is_option_pos and open_pos.strategy_name == "VWAP Pullback" and latest_vwap > 0:
+                if (not sched_cfg.use_fixed_sl) and open_pos.trailing_sl_active and not is_option_pos and open_pos.strategy_name == "VWAP Pullback" and latest_vwap > 0:
                     if is_long:
                         cand_sl = round(latest_vwap * 0.9995, 2)
                         if open_pos.stop_loss_price < cand_sl < mark_price:
@@ -466,7 +1108,7 @@ async def run_trading_day_tick(
                         cand_sl = round(latest_vwap * 1.0005, 2)
                         if mark_price < cand_sl < open_pos.stop_loss_price:
                             open_pos.stop_loss_price = cand_sl
-                elif is_option_pos and open_pos.strategy_name == "VWAP Pullback" and mark_price > open_pos.entry_premium:
+                elif (not sched_cfg.use_fixed_sl) and open_pos.trailing_sl_active and is_option_pos and open_pos.strategy_name == "VWAP Pullback" and mark_price > open_pos.entry_premium:
                     # Trail option SL smoothly to lock gains as premium rises
                     trailed_sl = _round_tick(mark_price - max(2.0, open_pos.entry_premium - open_pos.stop_loss_price))
                     if trailed_sl > open_pos.stop_loss_price:
@@ -592,11 +1234,8 @@ async def run_trading_day_tick(
                 market_outcomes[symbol] = {"status": "ALREADY_EXECUTED_THIS_BAR", "bar": bar_ts}
                 continue
 
-            # LIVE mode requires real Angel One SmartAPI connection + NFO/BFO Option contract mapping + getOrderBook verify
-            broker_verified = False
-            broker_order_id = f"{mode}-{uuid.uuid4().hex[:6].upper()}"
-            order_symbol = symbol
-            order_side = result["direction"]
+            # LIVE mode requires real Angel One SmartAPI connection + NFO/BFO Option contract mapping
+            contract_obj: Optional[Dict[str, Any]] = None
             order_qty = result["quantity"]
             order_entry = result["entry_price"]
             order_sl = result["stop_loss"]
@@ -605,7 +1244,8 @@ async def run_trading_day_tick(
             order_expiry = "INTRADAY"
             order_lots = 1
             order_planned_risk = result["risk_per_trade"]
-            order_meta_json: Dict[str, Any] = {}
+            sl_pts = round(max(2.0, abs(order_entry - order_sl)), 2)
+            rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
 
             if mode == "LIVE":
                 if not (live_api_key and smartapi_client.session.connected):
@@ -694,186 +1334,125 @@ async def run_trading_day_tick(
                     continue
 
                 sl_pts = round(min(max_affordable_sl_pts, max(2.0, opt_ltp * 0.15)), 2)
-                rr = 2.5 if result["strategy_used"] == "VWAP Pullback" else 2.0
                 lots = min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_risk_budget // (sl_pts * lotsize))))
-                opt_qty = lots * lotsize
-                opt_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
-                opt_target = _round_tick(opt_ltp + sl_pts * rr)
+                order_qty = lots * lotsize
+                order_entry = opt_ltp
+                order_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
+                order_target = _round_tick(opt_ltp + sl_pts * rr)
+                order_option_type = opt_type
+                order_expiry = contract["expiry"]
+                order_lots = lots
+                order_planned_risk = round(sl_pts * order_qty, 2)
+                contract_obj = {**contract, "option_type": opt_type}
 
-                try:
-                    entry_payload = {
-                        "variety": "NORMAL",
-                        "tradingsymbol": contract["symbol"],
-                        "symboltoken": contract["token"],
-                        "transactiontype": "BUY",  # Options buying only (no naked selling)
-                        "exchange": contract["exchange"],
-                        "ordertype": "MARKET",
-                        "producttype": "INTRADAY",
-                        "duration": "DAY",
-                        "price": "0",
-                        "quantity": str(opt_qty),
-                    }
-                    entry_resp = await smartapi_client.place_order(api_key=live_api_key, payload=entry_payload)
-                    if not entry_resp.get("status"):
-                        raise RuntimeError(entry_resp.get("message") or "Angel One rejected entry order")
-                    broker_order_id = str((entry_resp.get("data") or {}).get("orderid") or broker_order_id)
-
-                    # Verify actual broker order execution via getOrderBook before arming SL
-                    order_book = await smartapi_client.fetch_order_book(api_key=live_api_key)
-                    matched_order = next(
-                        (o for o in order_book if str(o.get("orderid")) == broker_order_id),
-                        None,
+            if not should_auto_execute:
+                existing_pending = await db.execute(
+                    select(PendingTradeSetup).where(
+                        PendingTradeSetup.execution_env == mode,
+                        PendingTradeSetup.dup_hash == dup_hash,
                     )
-                    if matched_order is not None:
-                        b_status = str(matched_order.get("status", "")).lower()
-                        if b_status in ("rejected", "cancelled"):
-                            reason = str(matched_order.get("text") or f"Order {b_status} by broker")
-                            db.add(
-                                AuditLog(
-                                    actor="AUTOTRADE_SCHEDULER",
-                                    action="LIVE_ORDER_REJECTED",
-                                    detail=f"Angel One {b_status} {contract['symbol']} (#{broker_order_id}): {reason}",
-                                    severity="ERROR",
-                                )
-                            )
-                            market_outcomes[symbol] = {"status": "LIVE_ORDER_REJECTED", "detail": reason}
-                            continue
-                        avg_px = float(matched_order.get("averageprice") or 0)
-                        if avg_px > 0:
-                            opt_ltp = round(avg_px, 2)
-                            opt_sl = _round_tick(max(0.05, opt_ltp - sl_pts))
-                            opt_target = _round_tick(opt_ltp + sl_pts * rr)
-
-                    sl_limit_px = _sl_limit_price(opt_sl)
-                    sl_payload = {
-                        "variety": "STOPLOSS",
-                        "tradingsymbol": contract["symbol"],
-                        "symboltoken": contract["token"],
-                        "transactiontype": "SELL",
-                        "exchange": contract["exchange"],
-                        "ordertype": "STOPLOSS_LIMIT",
-                        "producttype": "INTRADAY",
-                        "duration": "DAY",
-                        "price": f"{sl_limit_px:.2f}",
-                        "triggerprice": f"{opt_sl:.2f}",
-                        "quantity": str(opt_qty),
-                    }
-                    sl_resp = await smartapi_client.place_order(api_key=live_api_key, payload=sl_payload)
-                    sl_order_id = str((sl_resp.get("data") or {}).get("orderid") or "") if sl_resp.get("status") else ""
-                    if not sl_order_id:
-                        db.add(
-                            AuditLog(
-                                actor="AUTOTRADE_SCHEDULER",
-                                action="LIVE_SL_ARM_FAILED",
-                                detail=f"Angel One SL order warning for {contract['symbol']}: {sl_resp}",
-                                severity="WARN",
-                            )
+                )
+                pending_row = existing_pending.scalar_one_or_none()
+                if pending_row is None:
+                    # Expire older pending setups on the same index
+                    old_res = await db.execute(
+                        select(PendingTradeSetup).where(
+                            PendingTradeSetup.execution_env == mode,
+                            PendingTradeSetup.underlying == underlying_key,
+                            PendingTradeSetup.status == "PENDING",
                         )
+                    )
+                    for old_s in old_res.scalars().all():
+                        old_s.status = "EXPIRED"
+                        old_s.resolved_at = datetime.now(timezone.utc)
 
-                    broker_verified = True
-                    order_symbol = contract["symbol"]
-                    order_side = "BUY"
-                    order_qty = opt_qty
-                    order_entry = opt_ltp
-                    order_sl = opt_sl
-                    order_target = opt_target
-                    order_option_type = opt_type
-                    order_expiry = contract["expiry"]
-                    order_lots = lots
-                    order_planned_risk = round(sl_pts * opt_qty, 2)
-                    order_meta_json = {
-                        "symboltoken": contract["token"],
-                        "exchange": contract["exchange"],
-                        "strike": contract["strike"],
-                        "slOrderId": sl_order_id,
-                    }
-                except Exception as exc:
+                    c_sym = contract_obj["symbol"] if contract_obj else symbol
+                    c_tok = contract_obj["token"] if contract_obj else meta["token"]
+                    c_exch = contract_obj["exchange"] if contract_obj else meta["exchange"]
+                    c_strike = float(contract_obj.get("strike", 0.0)) if contract_obj else 0.0
+                    pending_row = PendingTradeSetup(
+                        id=f"stp-{uuid.uuid4().hex[:10]}",
+                        execution_env=mode,
+                        underlying=underlying_key,
+                        market_symbol=symbol,
+                        strategy_name=result["strategy_used"],
+                        direction=result["direction"],
+                        contract_symbol=c_sym,
+                        symbol_token=c_tok,
+                        exchange=c_exch,
+                        option_type=order_option_type,
+                        expiry=order_expiry,
+                        strike=c_strike,
+                        quantity=order_qty,
+                        lots=order_lots,
+                        ltp_at_signal=order_entry,
+                        fixed_sl=order_sl,
+                        target_price=order_target,
+                        planned_risk_inr=order_planned_risk,
+                        bar_timestamp=bar_ts,
+                        dup_hash=dup_hash,
+                        status="PENDING",
+                        summary_text=f"{result['strategy_used']} {order_option_type} setup on {c_sym} @ ₹{order_entry} | Fixed SL ₹{order_sl} · Target ₹{order_target}",
+                    )
+                    db.add(pending_row)
                     db.add(
-                        AuditLog(
-                            actor="AUTOTRADE_SCHEDULER",
-                            action="LIVE_ORDER_FAILED",
-                            detail=f"Angel One LIVE order error for {contract['symbol']}: {exc}",
-                            severity="ERROR",
+                        Notification(
+                            severity="INFO",
+                            category="TRADE_SETUP",
+                            title=f"Setup Ready: {c_sym} ({result['strategy_used']})",
+                            message=f"Tap Approve & Take Trade to enter @ ₹{order_entry} (Fixed SL ₹{order_sl}).",
                         )
                     )
-                    market_outcomes[symbol] = {"status": "LIVE_BROKER_ERROR", "detail": str(exc)}
-                    continue
+                market_outcomes[symbol] = {
+                    "status": "PENDING_USER_APPROVAL",
+                    "setupId": pending_row.id,
+                    "contract": pending_row.contract_symbol,
+                    "strategy": result["strategy_used"],
+                    "entryPrice": order_entry,
+                    "fixedSl": order_sl,
+                    "target": order_target,
+                    "quantity": order_qty,
+                }
+                continue
 
-            strat_id = "strat-vwap-pullback" if result["strategy_used"] == "VWAP Pullback" else "strat-1h-breakout"
-            db.add(
-                Order(
-                    id=f"ord-{uuid.uuid4().hex[:10]}",
-                    execution_env=mode,
-                    broker_order_id=broker_order_id,
-                    strategy_id=strat_id,
+            try:
+                outcome = await _place_and_record_entry(
+                    db,
+                    mode=mode,
+                    symbol=symbol,
+                    underlying_key=underlying_key,
                     strategy_name=result["strategy_used"],
-                    symbol=order_symbol,
-                    side=order_side,
-                    order_type="MARKET" if mode == "LIVE" else "LIMIT",
-                    quantity=order_qty,
-                    filled_qty=order_qty,
-                    price=order_entry,
-                    trigger_price=order_sl,
-                    stage="FILLED_SL_ARMED",
-                    trade_quality_score=85,
-                    duplicate_guard_hash=dup_hash,
-                )
-            )
-            db.add(
-                Position(
-                    id=f"pos-{uuid.uuid4().hex[:10]}",
-                    execution_env=mode,
-                    strategy_id=strat_id,
-                    strategy_name=result["strategy_used"],
-                    symbol=order_symbol,
-                    underlying=underlying_key,
-                    option_type=order_option_type,
-                    expiry=order_expiry,
-                    side=order_side,
-                    quantity=order_qty,
+                    direction=result["direction"],
+                    live_api_key=live_api_key,
+                    contract=contract_obj,
+                    order_qty=order_qty,
+                    order_entry=order_entry,
+                    order_sl=order_sl,
+                    order_target=order_target,
+                    sl_pts=sl_pts,
+                    rr=rr,
                     lots=order_lots,
-                    entry_premium=order_entry,
-                    current_premium=order_entry,
-                    stop_loss_price=order_sl,
-                    target_price=order_target,
-                    trailing_sl_active=(result["strategy_used"] == "VWAP Pullback"),
-                    planned_risk_inr=order_planned_risk,
-                    unrealized_pnl_inr=0.0,
-                    exit_status="OPEN",
-                    greeks_json=order_meta_json,
-                    broker_verified=broker_verified,
+                    planned_risk=order_planned_risk,
+                    dup_hash=dup_hash,
+                    use_fixed_sl=sched_cfg.use_fixed_sl,
+                    risk=risk,
                 )
-            )
-            risk.open_positions_count += 1
-            risk.daily_trades_count += 1
-            risk.open_position_exposure_inr = round(risk.open_position_exposure_inr + order_planned_risk, 2)
-            db.add(
-                AuditLog(
-                    actor="AUTOTRADE_SCHEDULER",
-                    action="AUTO_TRADE_OPENED",
-                    detail=f"[{mode}] Opened {order_side} {order_qty} {order_symbol} @ ₹{order_entry} via {result['strategy_used']}",
-                    severity="INFO",
+            except Exception as exc:
+                sym_lbl = contract_obj["symbol"] if contract_obj else symbol
+                db.add(
+                    AuditLog(
+                        actor="AUTOTRADE_SCHEDULER",
+                        action="LIVE_ORDER_FAILED",
+                        detail=f"Angel One LIVE order error for {sym_lbl}: {exc}",
+                        severity="ERROR",
+                    )
                 )
-            )
-            db.add(
-                Notification(
-                    severity="SUCCESS",
-                    category="TRADE_ENTRY",
-                    title=f"[{mode}] Auto-Opened {order_symbol} ({result['strategy_used']})",
-                    message=f"{order_side} {order_qty} @ ₹{order_entry} | SL ₹{order_sl} · Target ₹{order_target}",
-                )
-            )
-            opened_count += 1
-            market_outcomes[symbol] = {
-                "status": "OPENED",
-                "contract": order_symbol,
-                "strategy": result["strategy_used"],
-                "direction": order_side,
-                "entryPrice": order_entry,
-                "stopLoss": order_sl,
-                "target": order_target,
-                "quantity": order_qty,
-            }
+                market_outcomes[symbol] = {"status": "LIVE_BROKER_ERROR", "detail": str(exc)}
+                continue
+
+            if outcome["status"] == "OPENED":
+                opened_count += 1
+            market_outcomes[symbol] = outcome
 
         summary = f"[{mode}] Tick @ {hhmm_ist} IST: opened={opened_count}, closed={closed_count}"
         sched_cfg.last_tick_at = datetime.now(timezone.utc)

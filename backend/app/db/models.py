@@ -221,7 +221,7 @@ class UserCapitalConfig(Base):
 
 
 class AutotradeSchedulerConfig(Base):
-    """Persists autonomous trading-day scheduler mode (DEMO / PAPER / LIVE) & last execution tick."""
+    """Persists autonomous trading-day scheduler mode (DEMO / PAPER / LIVE), approval & SL policy."""
 
     __tablename__ = "autotrade_scheduler_configs"
 
@@ -229,6 +229,39 @@ class AutotradeSchedulerConfig(Base):
     user_email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     active_mode: Mapped[str] = mapped_column(String(16), default="LIVE", nullable=False)
     auto_trading_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    require_trade_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    use_fixed_sl: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_tick_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_tick_summary: Mapped[str] = mapped_column(Text, default="Scheduler initialized", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class PendingTradeSetup(Base):
+    """Trade setup detected by Strategy 1/2 awaiting user confirmation before placing LIVE Angel One order."""
+
+    __tablename__ = "pending_trade_setups"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    execution_env: Mapped[str] = mapped_column(String(16), default="LIVE", nullable=False, index=True)
+    underlying: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # NIFTY | SENSEX
+    market_symbol: Mapped[str] = mapped_column(String(32), nullable=False)  # NIFTY 50 | SENSEX
+    strategy_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)  # BUY | SELL
+    contract_symbol: Mapped[str] = mapped_column(String(64), nullable=False)
+    symbol_token: Mapped[str] = mapped_column(String(32), nullable=False)
+    exchange: Mapped[str] = mapped_column(String(16), nullable=False)  # NFO | BFO | NSE | BSE
+    option_type: Mapped[str] = mapped_column(String(8), nullable=False)  # CE | PE | SPOT
+    expiry: Mapped[str] = mapped_column(String(24), nullable=False)
+    strike: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    lots: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    ltp_at_signal: Mapped[float] = mapped_column(Float, nullable=False)
+    fixed_sl: Mapped[float] = mapped_column(Float, nullable=False)
+    target_price: Mapped[float] = mapped_column(Float, nullable=False)
+    planned_risk_inr: Mapped[float] = mapped_column(Float, nullable=False)
+    bar_timestamp: Mapped[str] = mapped_column(String(48), nullable=False)
+    dup_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="PENDING", nullable=False, index=True)  # PENDING | EXECUTED | SKIPPED | EXPIRED
+    summary_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

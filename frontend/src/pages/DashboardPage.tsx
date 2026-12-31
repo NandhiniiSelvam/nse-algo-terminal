@@ -45,6 +45,7 @@ const SAMPLE_VWAP_SCAN: SimCandle[] = [
 
 interface MarketSectionProps {
   symbol: 'NIFTY 50' | 'SENSEX';
+  tabPath: '/nifty' | '/sensex';
   subtitle: string;
   savedCapitalInr: number;
   requiredCapitalInr: number;
@@ -57,6 +58,7 @@ interface MarketSectionProps {
 
 const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   symbol,
+  tabPath,
   subtitle,
   savedCapitalInr,
   requiredCapitalInr,
@@ -250,8 +252,8 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
               Open {symbol} Trades ({openTrades.length})
             </span>
-            <Link to="/terminal" className="text-[11px] font-normal text-cyan-400 hover:underline">
-              Live Trading →
+            <Link to={tabPath} className="text-[11px] font-normal text-cyan-400 hover:underline">
+              Open {symbol} Tab →
             </Link>
           </div>
           {openTrades.length === 0 ? (
@@ -315,7 +317,7 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                       {t.symbol} · {t.strategyName}
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      {t.statusLabel} · ₹{t.entryPrice} → ₹{t.currentOrExitPrice}
+                      {t.statusLabel} · Buy ₹{t.entryPrice} → Sell ₹{t.currentOrExitPrice} ({t.quantity} qty)
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5">
@@ -360,7 +362,29 @@ export const DashboardPage: React.FC = () => {
 
   const [openTrades, setOpenTrades] = useState<MarketTradeItem[]>([]);
   const [closedTrades, setClosedTrades] = useState<MarketTradeItem[]>([]);
+  const [pendingSetups, setPendingSetups] = useState<
+    {
+      id: string;
+      underlying: string;
+      strategyName: string;
+      contractSymbol: string;
+      quantity: number;
+      ltpAtSignal: number;
+      fixedSl: number;
+      targetPrice: number;
+    }[]
+  >([]);
+  const [autoTradingEnabled, setAutoTradingEnabled] = useState<boolean>(true);
+  const [requireApproval, setRequireApproval] = useState<boolean>(true);
+  const [useFixedSl, setUseFixedSl] = useState<boolean>(true);
+  const [brokerSyncSource, setBrokerSyncSource] = useState<string>('LOCAL_DB');
+  const [brokerSummary, setBrokerSummary] = useState<{
+    totalRealizedInr: number;
+    totalUnrealizedInr: number;
+    totalNetPnlInr: number;
+  } | null>(null);
   const [closingPosId, setClosingPosId] = useState<string | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   const [closeNotice, setCloseNotice] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const handleClosePosition = async (positionId: string) => {
@@ -387,6 +411,12 @@ export const DashboardPage: React.FC = () => {
     if (!isBackendConfigured()) return;
     try {
       const sched = await backendApi.getSchedulerStatus();
+      setAutoTradingEnabled(sched.autoTradingEnabled);
+      setRequireApproval(Boolean(sched.requireTradeApproval));
+      setUseFixedSl(sched.useFixedSl !== false);
+      setBrokerSyncSource(sched.brokerSyncSource || 'LOCAL_DB');
+      if (sched.brokerSummary) setBrokerSummary(sched.brokerSummary);
+      setPendingSetups(sched.pendingSetups || []);
       setOpenTrades(
         sched.openPositions.map((p) => ({
           id: p.id,
@@ -427,9 +457,9 @@ export const DashboardPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, []);
 
-  const realized = closedTrades.reduce((acc, t) => acc + t.pnl, 0);
-  const unrealized = openTrades.reduce((acc, t) => acc + t.pnl, 0);
-  const netPnl = realized + unrealized;
+  const realized = brokerSummary ? brokerSummary.totalRealizedInr : closedTrades.reduce((acc, t) => acc + t.pnl, 0);
+  const unrealized = brokerSummary ? brokerSummary.totalUnrealizedInr : openTrades.reduce((acc, t) => acc + t.pnl, 0);
+  const netPnl = brokerSummary ? brokerSummary.totalNetPnlInr : realized + unrealized;
   const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
   const dailyBudgetRemaining = Math.max(0, riskState.dailyMaxLossInr + Math.min(0, netPnl));
 
@@ -460,17 +490,51 @@ export const DashboardPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link
-            to="/backtest"
-            className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+          <button
+            type="button"
+            onClick={() => {
+              const nextApproval = !requireApproval;
+              setRequireApproval(nextApproval);
+              if (isBackendConfigured()) {
+                backendApi.setSchedulerMode('LIVE', autoTradingEnabled, nextApproval, useFixedSl).catch(() => {});
+              }
+            }}
+            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+              requireApproval
+                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                : 'border-slate-700 bg-slate-800 text-slate-300'
+            }`}
           >
-            Verify in Backtest
+            {requireApproval ? 'Approval: Ask Me First' : 'Approval: Auto-Take'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const nextSl = !useFixedSl;
+              setUseFixedSl(nextSl);
+              if (isBackendConfigured()) {
+                backendApi.setSchedulerMode('LIVE', autoTradingEnabled, requireApproval, nextSl).catch(() => {});
+              }
+            }}
+            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+              useFixedSl
+                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                : 'border-slate-700 bg-slate-800 text-slate-300'
+            }`}
+          >
+            {useFixedSl ? 'Fixed SL Active' : 'Trailing SL'}
+          </button>
+          <Link
+            to="/nifty"
+            className="rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500"
+          >
+            NIFTY 50 Tab
           </Link>
           <Link
-            to="/terminal"
-            className="rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500"
+            to="/sensex"
+            className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
           >
-            Open Live Trading →
+            SENSEX Tab
           </Link>
         </div>
       </div>
@@ -559,7 +623,8 @@ export const DashboardPage: React.FC = () => {
             {netPnl >= 0 ? '+' : ''}₹{netPnl.toFixed(0)}
           </div>
           <p className="mt-2 text-xs text-slate-400">
-            Realized: ₹{realized.toFixed(0)} · Open: ₹{unrealized.toFixed(0)}
+            Realized: ₹{realized.toFixed(2)} · Open: ₹{unrealized.toFixed(2)} ·{' '}
+            <span className="text-cyan-400">{brokerSyncSource === 'ANGELONE_SMARTAPI' ? 'SmartAPI Live' : 'Local'}</span>
           </p>
         </div>
 
@@ -582,6 +647,73 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Pending Setups Ready for User Approval */}
+      {pendingSetups.length > 0 && (
+        <div className="rounded-2xl border border-cyan-500/40 bg-cyan-500/5 p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-cyan-200">
+              Trade Setup Ready — Confirm to Take Trade ({pendingSetups.length})
+            </h2>
+            <span className="text-xs text-cyan-300">Closes automatically on Fixed Stop-Loss</span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {pendingSetups.map((st) => (
+              <div key={st.id} className="rounded-xl border border-cyan-500/30 bg-[#090d16] p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-100">
+                      {st.contractSymbol} · {st.strategyName} ({st.quantity} qty)
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-slate-300">
+                      LTP: ₹{st.ltpAtSignal} · <span className="text-rose-300">Fixed SL: ₹{st.fixedSl}</span> ·{' '}
+                      <span className="text-emerald-300">Target: ₹{st.targetPrice}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={approvingId === st.id}
+                      onClick={async () => {
+                        setApprovingId(st.id);
+                        setCloseNotice(null);
+                        try {
+                          const r = await backendApi.approvePendingSetup(st.id);
+                          setCloseNotice({
+                            ok: true,
+                            msg: `Entered ${r.contract} @ ₹${r.entryPrice} (Fixed SL ₹${r.stopLoss} · Target ₹${r.target}).`,
+                          });
+                          await loadSchedulerTrades();
+                        } catch (err) {
+                          setCloseNotice({
+                            ok: false,
+                            msg: err instanceof Error ? err.message : 'Unable to execute trade setup.',
+                          });
+                        } finally {
+                          setApprovingId(null);
+                        }
+                      }}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      {approvingId === st.id ? 'Taking...' : 'Approve & Take Trade'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await backendApi.rejectPendingSetup(st.id).catch(() => {});
+                        await loadSchedulerTrades();
+                      }}
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-700"
+                    >
+                      Skip
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Separate NIFTY 50 & SENSEX Charts + Trades Taken */}
       {closeNotice && (
         <div
@@ -597,6 +729,7 @@ export const DashboardPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <MarketDashboardSection
           symbol="NIFTY 50"
+          tabPath="/nifty"
           subtitle="NSE Index · NFO Options (Lot Size 75)"
           savedCapitalInr={savedCapitalInr}
           requiredCapitalInr={requiredCapitalInr}
@@ -609,6 +742,7 @@ export const DashboardPage: React.FC = () => {
 
         <MarketDashboardSection
           symbol="SENSEX"
+          tabPath="/sensex"
           subtitle="BSE Index · BFO Options (Lot Size 20)"
           savedCapitalInr={savedCapitalInr}
           requiredCapitalInr={requiredCapitalInr}

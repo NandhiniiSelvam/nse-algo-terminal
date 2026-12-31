@@ -46,7 +46,9 @@ const TerminalShell: React.FC = () => {
             <Route path="/auto-selector" element={<AutoSelectorPage />} />
             <Route path="/market-intelligence" element={<MarketIntelPage />} />
             <Route path="/capital" element={<CapitalPage />} />
-            <Route path="/terminal" element={<TerminalPage />} />
+            <Route path="/nifty" element={<TerminalPage fixedMarket="NIFTY" />} />
+            <Route path="/sensex" element={<TerminalPage fixedMarket="SENSEX" />} />
+            <Route path="/terminal" element={<Navigate to="/nifty" replace />} />
             <Route path="/positions" element={<PositionsPage />} />
             <Route path="/orders" element={<OrdersPage />} />
             <Route path="/risk" element={<RiskManagerPage />} />
