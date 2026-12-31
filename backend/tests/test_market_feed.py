@@ -101,11 +101,17 @@ async def test_smartapi_fetch_respects_one_month_range_window(monkeypatch):
         captured.update(kwargs)
         return [["2026-12-01T09:15:00+05:30", 80000.0, 80100.0, 79950.0, 80050.0, 1000]]
 
+    async def mock_fetch_ltp(**kwargs):
+        return 80125.5
+
     smartapi_client.session.connected = True
     monkeypatch.setattr(smartapi_client, "fetch_historical_candles", mock_fetch_hist)
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
     try:
         res = await fetch_real_nse_candles(symbol="SENSEX", interval="15m", range_window="1mo", angel_api_key="k")
         assert res["source"] == "ANGELONE_SMARTAPI"
+        assert res["candles"][-1]["close"] == 80125.5
+        assert res["candles"][-1]["high"] == 80125.5
         from_dt = datetime.strptime(captured["fromdate"], "%Y-%m-%d %H:%M")
         to_dt = datetime.strptime(captured["todate"], "%Y-%m-%d %H:%M")
         assert (to_dt - from_dt).days >= 29

@@ -677,6 +677,19 @@ async def test_live_option_contract_resolver_and_orderbook_verification(monkeypa
         assert sync_body["recentTrades"][0]["exitPrice"] == 185.0
         assert sync_body["brokerFills"][0]["fillPrice"] == 185.0
 
+        # 7. Immediate SL enforcement inside /scheduler/status when live LTP crosses Fixed SL (does not wait until 3:15 PM)
+        canceled_orders.clear()
+        placed_payloads.clear()
+        ltp_state["price"] = round(fixed_sl_initial - 1.0, 2)
+        st_sl_now = await client.get("/api/v1/autotrade/scheduler/status")
+        assert st_sl_now.status_code == 200
+        sl_body = st_sl_now.json()
+        assert len(sl_body["openPositions"]) == 0
+        assert any(t["exitReason"] == "SL_HIT" for t in sl_body["recentTrades"])
+        assert len(canceled_orders) == 1
+        assert placed_payloads[-1]["transactiontype"] == "SELL"
+        assert placed_payloads[-1]["ordertype"] == "MARKET"
+
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None
         scrip_master.load_records([], source="UNLOADED")
