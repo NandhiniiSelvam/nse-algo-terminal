@@ -266,7 +266,7 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                       {t.symbol} · {t.strategyName} ({t.quantity} qty)
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      Entry ₹{t.entryPrice} · SL ₹{t.stopLoss} · Target ₹{t.target}
+                      Entry ₹{t.entryPrice} · Now ₹{t.currentOrExitPrice} · SL ₹{t.stopLoss} · Target ₹{t.target}
                     </div>
                   </div>
                   <span className={`font-bold ${t.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -373,7 +373,7 @@ export const DashboardPage: React.FC = () => {
 
   useEffect(() => {
     loadSchedulerTrades();
-    const timer = window.setInterval(loadSchedulerTrades, 60000);
+    const timer = window.setInterval(loadSchedulerTrades, 15000);
     return () => window.clearInterval(timer);
   }, []);
 

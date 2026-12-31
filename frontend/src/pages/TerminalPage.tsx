@@ -44,7 +44,12 @@ interface AutoClosedTrade {
   exitPrice: number;
   quantity: number;
   realizedPnl: number;
-  exitReason: 'Target Hit' | 'Stop-Loss Hit' | '3:15 PM Auto Square-Off' | '₹800 Daily Loss Guard';
+  exitReason:
+    | 'Target Hit'
+    | 'Stop-Loss Hit'
+    | '3:15 PM Auto Square-Off'
+    | '₹800 Daily Loss Guard'
+    | 'Closed on Angel One';
   barTimestamp: string;
   closedAt: string;
 }
@@ -160,53 +165,8 @@ export const TerminalPage: React.FC = () => {
 
   const twoPctRisk = Number((savedCapitalInr * 0.02).toFixed(2));
 
-  const syncFromLiveBackendScheduler = async (
-    targetMarket: 'NIFTY' | 'SENSEX',
-    tf: '1m' | '5m' | '15m' | '1h',
-    rawCandles: SimCandle[]
-  ) => {
-    const indexSymbol: 'NIFTY 50' | 'SENSEX' = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
-    if (!isBackendConfigured()) {
-      if (rawCandles.length > 0) {
-        setLatestEvaluation(
-          runClientAutotradeEngine({
-            symbol: indexSymbol,
-            savedCapital: savedCapitalInr,
-            candles: rawCandles,
-            dailyTurnoverCr: 1840,
-            majorNewsEvent: false,
-            mode: 'LIVE',
-            minRequiredCapital: requiredCapitalInr,
-          })
-        );
-      }
-      setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
-      return;
-    }
-
-    try {
-      const evalRes = await backendApi.runAutotradeOnRealNse(
-        indexSymbol,
-        tf === '1h' ? '15m' : tf === '1m' ? '5m' : tf,
-        'LIVE'
-      );
-      setLatestEvaluation(evalRes.autotradeResult);
-    } catch {
-      if (rawCandles.length > 0) {
-        setLatestEvaluation(
-          runClientAutotradeEngine({
-            symbol: indexSymbol,
-            savedCapital: savedCapitalInr,
-            candles: rawCandles,
-            dailyTurnoverCr: 1840,
-            majorNewsEvent: false,
-            mode: 'LIVE',
-            minRequiredCapital: requiredCapitalInr,
-          })
-        );
-      }
-    }
-
+  const pollSchedulerTrades = async () => {
+    if (!isBackendConfigured()) return;
     try {
       const sched = await backendApi.getSchedulerStatus();
       setAutoDeployEnabled(sched.autoTradingEnabled);
@@ -250,7 +210,9 @@ export const TerminalPage: React.FC = () => {
                 ? 'Stop-Loss Hit'
                 : t.exitReason === 'DAILY_MAX_LOSS_GUARD'
                   ? '₹800 Daily Loss Guard'
-                  : '3:15 PM Auto Square-Off',
+                  : t.exitReason === 'BROKER_CLOSED_SYNC'
+                    ? 'Closed on Angel One'
+                    : '3:15 PM Auto Square-Off',
           barTimestamp: t.closedAt,
           closedAt: t.closedAt,
         }))
@@ -258,6 +220,59 @@ export const TerminalPage: React.FC = () => {
     } catch {
       // Keep current view if scheduler poll hits transient timeout
     }
+  };
+
+  const syncFromLiveBackendScheduler = async (
+    targetMarket: 'NIFTY' | 'SENSEX',
+    tf: '1m' | '5m' | '15m' | '1h',
+    rawCandles: SimCandle[]
+  ) => {
+    const indexSymbol: 'NIFTY 50' | 'SENSEX' = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
+    if (!isBackendConfigured()) {
+      if (rawCandles.length > 0) {
+        setLatestEvaluation(
+          runClientAutotradeEngine({
+            symbol: indexSymbol,
+            savedCapital: savedCapitalInr,
+            candles: rawCandles,
+            dailyTurnoverCr: 1840,
+            majorNewsEvent: false,
+            mode: 'LIVE',
+            minRequiredCapital: requiredCapitalInr,
+          })
+        );
+      }
+      setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
+      return;
+    }
+
+    await Promise.all([
+      (async () => {
+        try {
+          const evalRes = await backendApi.runAutotradeOnRealNse(
+            indexSymbol,
+            tf === '1h' ? '15m' : tf === '1m' ? '5m' : tf,
+            'LIVE'
+          );
+          setLatestEvaluation(evalRes.autotradeResult);
+        } catch {
+          if (rawCandles.length > 0) {
+            setLatestEvaluation(
+              runClientAutotradeEngine({
+                symbol: indexSymbol,
+                savedCapital: savedCapitalInr,
+                candles: rawCandles,
+                dailyTurnoverCr: 1840,
+                majorNewsEvent: false,
+                mode: 'LIVE',
+                minRequiredCapital: requiredCapitalInr,
+              })
+            );
+          }
+        }
+      })(),
+      pollSchedulerTrades(),
+    ]);
 
     setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
   };
@@ -309,10 +324,20 @@ export const TerminalPage: React.FC = () => {
       setSpotPrice(demo.spot);
       setCandles((prev) => (prev.length > 0 ? prev : DEMO_NIFTY_CANDLES));
       setChartSource('Sample Data (Backend Offline)');
+      await pollSchedulerTrades();
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    pollSchedulerTrades();
+    const tradeTimer = window.setInterval(() => {
+      pollSchedulerTrades();
+    }, 15000);
+    return () => window.clearInterval(tradeTimer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     fetchMarketAndChain(market, interval);
@@ -598,8 +623,9 @@ export const TerminalPage: React.FC = () => {
                       {pos.strategyUsed} ·{' '}
                       {pos.slMode === 'DYNAMIC_VWAP_MODIFY' ? 'Auto Trailing Stop-Loss' : 'Fixed 15/30 Target'}
                     </div>
-                    <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-[11px] text-slate-400">
+                    <div className="mt-2 grid grid-cols-4 gap-2 font-mono text-[11px] text-slate-400">
                       <div>Entry: ₹{pos.entryPrice}</div>
+                      <div className="text-cyan-300">Now: ₹{pos.currentPrice}</div>
                       <div className="text-rose-300">SL: ₹{pos.stopLoss}</div>
                       <div className="text-emerald-300">Target: ₹{pos.target}</div>
                     </div>

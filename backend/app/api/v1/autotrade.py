@@ -302,13 +302,37 @@ async def get_scheduler_status(db: AsyncSession = Depends(get_db)) -> dict:
     )
     open_positions = pos_res.scalars().all()
     recent_trades = trd_res.scalars().all()
-    return {
-        "activeMode": cfg.active_mode,
-        "autoTradingEnabled": cfg.auto_trading_enabled,
-        "lastTickAt": cfg.last_tick_at.isoformat() if cfg.last_tick_at else None,
-        "lastTickSummary": cfg.last_tick_summary,
-        "smartApiConnected": smartapi_client.session.connected,
-        "openPositions": [
+
+    live_api_key: Optional[str] = None
+    if cfg.active_mode == "LIVE" and open_positions and smartapi_client.session.connected:
+        cred_res = await db.execute(select(BrokerCredential).limit(1))
+        cred = cred_res.scalar_one_or_none()
+        if cred and cred.api_key_enc:
+            try:
+                live_api_key = decrypt_secret(cred.api_key_enc)
+            except Exception:
+                live_api_key = None
+
+    serialized_positions = []
+    for p in open_positions:
+        cur_px = p.current_premium
+        cur_pnl = p.unrealized_pnl_inr
+        if live_api_key and p.option_type in ("CE", "PE"):
+            opt_token = str((p.greeks_json or {}).get("symboltoken") or "")
+            opt_exch = str((p.greeks_json or {}).get("exchange") or ("BFO" if p.underlying == "SENSEX" else "NFO"))
+            if opt_token:
+                try:
+                    cur_px = await smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=opt_exch,
+                        tradingsymbol=p.symbol,
+                        symboltoken=opt_token,
+                    )
+                    is_long = p.side in ("BUY", "LONG")
+                    cur_pnl = round(((cur_px - p.entry_premium) if is_long else (p.entry_premium - cur_px)) * p.quantity, 2)
+                except Exception:
+                    pass
+        serialized_positions.append(
             {
                 "id": p.id,
                 "env": p.execution_env,
@@ -318,15 +342,22 @@ async def get_scheduler_status(db: AsyncSession = Depends(get_db)) -> dict:
                 "side": p.side,
                 "quantity": p.quantity,
                 "entryPremium": p.entry_premium,
-                "currentPremium": p.current_premium,
+                "currentPremium": cur_px,
                 "stopLossPrice": p.stop_loss_price,
                 "targetPrice": p.target_price,
-                "unrealizedPnlInr": p.unrealized_pnl_inr,
+                "unrealizedPnlInr": cur_pnl,
                 "trailingSlActive": p.trailing_sl_active,
                 "openedAt": p.opened_at.isoformat(),
             }
-            for p in open_positions
-        ],
+        )
+
+    return {
+        "activeMode": cfg.active_mode,
+        "autoTradingEnabled": cfg.auto_trading_enabled,
+        "lastTickAt": cfg.last_tick_at.isoformat() if cfg.last_tick_at else None,
+        "lastTickSummary": cfg.last_tick_summary,
+        "smartApiConnected": smartapi_client.session.connected,
+        "openPositions": serialized_positions,
         "recentTrades": [
             {
                 "id": t.id,
