@@ -40,7 +40,8 @@ async def verify_smartapi_egress_ip() -> dict:
     try:
         return await smartapi_client.check_egress_ip()
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to verify egress IP: {exc}") from exc
+        err_msg = str(exc).strip() or type(exc).__name__
+        raise HTTPException(status_code=502, detail=f"Failed to verify egress IP: {err_msg}") from exc
 
 
 @router.post("/connect")
@@ -62,9 +63,10 @@ async def connect_smartapi(
             static_ipv4=cred.static_ipv4,
         )
     except Exception as exc:
-        db.add(AuditLog(actor="BROKER_WS", action="SMARTAPI_LOGIN_FAILED", detail=str(exc), severity="ERROR"))
+        err_msg = str(exc).strip() or f"{type(exc).__name__}: SmartAPI or Lightsail proxy timed out/unreachable"
+        db.add(AuditLog(actor="BROKER_WS", action="SMARTAPI_LOGIN_FAILED", detail=err_msg, severity="ERROR"))
         await db.commit()
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=err_msg) from exc
 
     db.add(AuditLog(actor="BROKER_WS", action="SMARTAPI_SESSION_ACTIVE", detail=f"{user.email} authenticated", severity="INFO"))
     await db.commit()

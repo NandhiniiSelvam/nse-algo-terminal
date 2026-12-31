@@ -99,9 +99,13 @@ class SmartApiClient:
         headers = self._build_headers(api_key=api_key, static_ipv4=static_ipv4)
         payload = {"clientcode": client_code, "password": pin, "totp": totp_code}
 
-        async with self._build_async_client(timeout=10.0) as client:
+        async with self._build_async_client(timeout=20.0) as client:
             resp = await client.post(f"{self.BASE_URL}{self.LOGIN_PATH}", json=payload, headers=headers)
-            data = resp.json()
+            try:
+                data = resp.json()
+            except Exception as exc:
+                snippet = resp.text.strip().replace("\n", " ")[:180]
+                raise RuntimeError(f"SmartAPI login returned HTTP {resp.status_code}: {snippet or type(exc).__name__}") from exc
 
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "Angel One SmartAPI authentication failed")
@@ -247,7 +251,7 @@ class SmartApiClient:
     async def check_egress_ip(self) -> Dict[str, Any]:
         """Checks the actual public IPv4 seen by external hosts through the active SmartAPI route."""
         proxy_enabled = bool((get_settings().SMARTAPI_PROXY_URL or "").strip())
-        async with self._build_async_client(timeout=8.0) as client:
+        async with self._build_async_client(timeout=15.0) as client:
             resp = await client.get("https://api.ipify.org?format=json")
             resp.raise_for_status()
             ip = (resp.json() or {}).get("ip", "")

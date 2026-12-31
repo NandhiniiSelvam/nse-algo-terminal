@@ -75,8 +75,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   const resp = await fetch(`${apiBase}${path}`, { ...options, headers });
   if (!resp.ok) {
-    const errBody = await resp.json().catch(() => ({}));
-    throw new Error(errBody.detail || `API error ${resp.status}`);
+    const rawText = await resp.text().catch(() => '');
+    let detailMsg = '';
+    try {
+      const errBody = JSON.parse(rawText);
+      detailMsg = errBody.detail || errBody.message || '';
+    } catch {
+      detailMsg = rawText.trim().slice(0, 160);
+    }
+    throw new Error(detailMsg || `API error ${resp.status}`);
   }
   return resp.json() as Promise<T>;
 }
