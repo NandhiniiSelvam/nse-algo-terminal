@@ -1197,3 +1197,15 @@ async def test_authenticate_with_totp_retries_once_on_read_timeout(monkeypatch):
     finally:
         smartapi_client.session.connected = False
         smartapi_client.session.jwt_token = None
+
+
+def test_generate_totp_handles_otpauth_uri_and_rejects_6digit_code():
+    from app.broker.smartapi_client import generate_totp
+
+    code_plain = generate_totp("JBSWY3DPEHPK3PXP")
+    code_uri = generate_totp("otpauth://totp/AngelOne:A12345?secret=jbsw-y3dp-ehpk-3pxp&issuer=AngelOne")
+    assert len(code_plain) == 6 and code_plain.isdigit()
+    assert code_uri == code_plain
+
+    with pytest.raises(ValueError, match="not the 6-digit OTP"):
+        generate_totp("123456")

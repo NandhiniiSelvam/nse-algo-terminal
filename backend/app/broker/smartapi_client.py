@@ -17,9 +17,24 @@ from app.core.config import get_settings
 
 def generate_totp(base32_secret: str, interval: int = 30, digits: int = 6) -> str:
     """RFC 6238 TOTP generator in pure Python stdlib (compatible with Angel One SmartAPI)."""
-    normalized = base32_secret.strip().replace(" ", "").upper()
+    from urllib.parse import parse_qs, urlparse
+
+    raw = (base32_secret or "").strip()
+    if raw.lower().startswith("otpauth://"):
+        qs = parse_qs(urlparse(raw).query)
+        raw = (qs.get("secret") or [""])[0]
+    normalized = raw.strip().replace(" ", "").replace("-", "").upper()
+    if not normalized or (normalized.isdigit() and len(normalized) == 6):
+        raise ValueError(
+            "Invalid TOTP Secret Key: paste the Base32 secret string from Angel One Enable TOTP (not the 6-digit OTP)."
+        )
     padding = "=" * ((8 - len(normalized) % 8) % 8)
-    key = base64.b32decode(normalized + padding, casefold=True)
+    try:
+        key = base64.b32decode(normalized + padding, casefold=True)
+    except Exception as exc:
+        raise ValueError(
+            "Invalid TOTP Secret Key format: copy the exact Base32 secret from https://smartapi.angelone.in/enable-totp."
+        ) from exc
     counter = int(time.time() // interval)
     msg = struct.pack(">Q", counter)
     digest = hmac.new(key, msg, hashlib.sha1).digest()

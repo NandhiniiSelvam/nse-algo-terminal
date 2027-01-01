@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.broker.smartapi_client import generate_totp
 from app.core.security import decrypt_secret, encrypt_secret, mask_secret
 from app.db.models import AuditLog, BrokerCredential, User
 from app.db.session import get_db
@@ -49,6 +50,11 @@ async def save_broker_settings(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> BrokerSettingsMaskedResponse:
+    try:
+        generate_totp(body.totp_secret)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     res = await db.execute(select(BrokerCredential).where(BrokerCredential.user_id == user.id))
     cred = res.scalar_one_or_none()
 
