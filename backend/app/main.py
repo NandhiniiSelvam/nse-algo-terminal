@@ -19,10 +19,16 @@ from app.workers.autotrade_scheduler import (
 from app.workers.reconciler import reconcile_on_startup
 
 
-async def _warm_scrip_master_bg() -> None:
+async def _warm_startup_bg() -> None:
     try:
         if scrip_master.load_from_cache_if_empty() == 0 or not scrip_master.find_option_contracts("NIFTY", limit=1):
             await scrip_master.refresh_from_angelone()
+    except Exception:
+        pass
+    try:
+        factory = get_session_factory()
+        async with factory() as session:
+            await ensure_live_smartapi_session(session, force_relogin=False)
     except Exception:
         pass
 
@@ -36,8 +42,7 @@ async def lifespan(_app: FastAPI):
     async with factory() as session:
         await seed_initial_data(session)
         await reconcile_on_startup(session)
-        await ensure_live_smartapi_session(session, force_relogin=False)
-    warm_task = asyncio.create_task(_warm_scrip_master_bg())
+    warm_task = asyncio.create_task(_warm_startup_bg())
     start_background_scheduler(interval_seconds=20)
     yield
     if not warm_task.done():
@@ -58,6 +63,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
+        allow_origin_regex=r"^https://([a-zA-Z0-9-]+\.)?(vercel\.app|github\.io)$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

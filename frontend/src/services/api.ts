@@ -1,9 +1,24 @@
 const ENV_API_BASE = import.meta.env.VITE_API_BASE_URL as string | undefined;
 
+function normalizeApiBase(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed.endsWith('/api/v1')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      return `${trimmed}/api/v1`;
+    }
+  } catch {
+    // non-URL fallback
+  }
+  return trimmed;
+}
+
 export function getApiBaseUrl(): string {
   const custom = typeof window !== 'undefined' ? localStorage.getItem('apex_backend_url') : null;
-  if (custom && custom.trim()) return custom.trim().replace(/\/+$/, '');
-  if (ENV_API_BASE) return ENV_API_BASE;
+  if (custom && custom.trim()) return normalizeApiBase(custom);
+  if (ENV_API_BASE) return normalizeApiBase(ENV_API_BASE);
   if (
     typeof window !== 'undefined' &&
     window.location.hostname !== 'localhost' &&
@@ -15,8 +30,9 @@ export function getApiBaseUrl(): string {
 }
 
 export function setCustomBackendUrl(url: string) {
-  if (url.trim()) {
-    localStorage.setItem('apex_backend_url', url.trim().replace(/\/+$/, ''));
+  const normalized = normalizeApiBase(url);
+  if (normalized) {
+    localStorage.setItem('apex_backend_url', normalized);
   } else {
     localStorage.removeItem('apex_backend_url');
   }
@@ -73,7 +89,21 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
-  const resp = await fetch(`${apiBase}${path}`, { ...options, headers });
+  let resp: Response;
+  try {
+    resp = await fetch(`${apiBase}${path}`, { ...options, headers });
+  } catch (err) {
+    // Retry once cleanly in case Render backend is waking up from cold start / deploy
+    await new Promise((r) => window.setTimeout(r, 2500));
+    try {
+      resp = await fetch(`${apiBase}${path}`, { ...options, headers });
+    } catch {
+      const baseMsg = err instanceof Error ? err.message : 'Network error';
+      throw new Error(
+        `Cannot reach backend (${apiBase}): ${baseMsg}. If you just pushed an update, Render may take ~60s to restart — retry in a moment.`
+      );
+    }
+  }
   if (!resp.ok) {
     const rawText = await resp.text().catch(() => '');
     let detailMsg = '';
