@@ -390,11 +390,114 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
             </div>
           </div>
         ) : (
-          <p className="mt-2 text-slate-400">
-            {signal?.message
-              ? signal.message
-              : `No valid ${symbol} trade right now — monitoring Strategy 1 (VWAP) → Strategy 2 (1-Hr Breakout).`}
-          </p>
+          <div className="mt-2 space-y-2.5">
+            <p className="text-slate-400">
+              {signal?.message
+                ? signal.message
+                : `No valid ${symbol} trade right now — monitoring Strategy 1 (VWAP) → Strategy 2 (1-Hr Breakout).`}
+            </p>
+            {signal?.prediction && (
+              <div className="rounded-lg border border-cyan-500/30 bg-[#0d1322] p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-cyan-200">
+                    Strategy Prediction:{' '}
+                    <span
+                      className={
+                        signal.prediction.optionType === 'CE' ? 'text-emerald-300' : 'text-rose-300'
+                      }
+                    >
+                      {signal.prediction.biasLabel}
+                    </span>
+                  </span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                    {signal.prediction.confidence} CONFIDENCE
+                  </span>
+                </div>
+                <div className="font-mono text-[10px] text-slate-400">
+                  {signal.prediction.summary} · 1H Range ₹{signal.prediction.h1Low}–₹{signal.prediction.h1High}
+                </div>
+                {signal.prediction.recommendedPlan && signal.prediction.recommendedPlan.entryPrice > 0 && (
+                  <div className="flex flex-wrap gap-2.5 font-mono text-[11px] text-slate-200">
+                    <span
+                      className={
+                        signal.prediction.optionType === 'CE' ? 'text-emerald-300' : 'text-rose-300'
+                      }
+                    >
+                      {signal.prediction.recommendedPlan.contractSymbol} ({signal.prediction.recommendedPlan.lots} lot ·{' '}
+                      {signal.prediction.recommendedPlan.quantity} qty)
+                    </span>
+                    <span>Entry: ₹{signal.prediction.recommendedPlan.entryPrice}</span>
+                    <span className="text-rose-300">SL: ₹{signal.prediction.recommendedPlan.stopLoss}</span>
+                    <span className="text-emerald-300">
+                      Target: ₹{signal.prediction.recommendedPlan.target}
+                    </span>
+                  </div>
+                )}
+                {isBackendConfigured() && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={approvingSignal || openTrades.length > 0}
+                      onClick={async () => {
+                        const predDir = signal.prediction!.direction;
+                        setApprovingSignal(true);
+                        setSignalNotice(null);
+                        try {
+                          const r = await backendApi.approveMarketSignal(symbol, tf, predDir);
+                          const okMsg = `Entered ${r.contract} (${r.strategy}) @ ₹${r.entryPrice} · Fixed SL ₹${r.stopLoss} · Target ₹${r.target}`;
+                          setSignalNotice({ ok: true, msg: okMsg });
+                          onSignalApproved?.(okMsg, true);
+                        } catch (err) {
+                          const errMsg = err instanceof Error ? err.message : 'Unable to take predicted trade.';
+                          setSignalNotice({ ok: false, msg: errMsg });
+                          onSignalApproved?.(errMsg, false);
+                        } finally {
+                          setApprovingSignal(false);
+                        }
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white transition disabled:opacity-50 ${
+                        signal.prediction.optionType === 'CE'
+                          ? 'bg-emerald-600 hover:bg-emerald-500'
+                          : 'bg-rose-600 hover:bg-rose-500'
+                      }`}
+                    >
+                      {approvingSignal
+                        ? 'Placing Trade...'
+                        : openTrades.length > 0
+                          ? 'Position Already Open'
+                          : `Take Predicted ${signal.prediction.optionType} (${
+                              signal.prediction.optionType === 'CE' ? 'Call' : 'Put'
+                            })`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={approvingSignal || openTrades.length > 0}
+                      onClick={async () => {
+                        const altDir = signal.prediction!.direction === 'BUY' ? 'SELL' : 'BUY';
+                        setApprovingSignal(true);
+                        setSignalNotice(null);
+                        try {
+                          const r = await backendApi.approveMarketSignal(symbol, tf, altDir);
+                          const okMsg = `Entered ${r.contract} (${r.strategy}) @ ₹${r.entryPrice} · Fixed SL ₹${r.stopLoss} · Target ₹${r.target}`;
+                          setSignalNotice({ ok: true, msg: okMsg });
+                          onSignalApproved?.(okMsg, true);
+                        } catch (err) {
+                          const errMsg = err instanceof Error ? err.message : 'Unable to take trade.';
+                          setSignalNotice({ ok: false, msg: errMsg });
+                          onSignalApproved?.(errMsg, false);
+                        } finally {
+                          setApprovingSignal(false);
+                        }
+                      }}
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      Take {signal.prediction.optionType === 'CE' ? 'PE (Put)' : 'CE (Call)'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
         {signalNotice && (
           <div

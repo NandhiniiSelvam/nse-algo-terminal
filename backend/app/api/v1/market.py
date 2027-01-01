@@ -252,9 +252,10 @@ async def run_autotrade_on_real_nse_data(
         s1_min_capital=s1_min,
         s2_min_capital=s2_min,
     )
-    if result.get("trade_valid") and result.get("direction") in ("BUY", "SELL"):
-        from app.workers.autotrade_scheduler import preview_live_option_plan
+    from app.workers.autotrade_scheduler import preview_live_option_plan
 
+    pred = result.get("prediction")
+    if result.get("trade_valid") and result.get("direction") in ("BUY", "SELL"):
         try:
             opt_plan = await preview_live_option_plan(
                 db,
@@ -266,6 +267,42 @@ async def run_autotrade_on_real_nse_data(
             )
             if opt_plan is not None:
                 result["optionPlan"] = opt_plan
+                if isinstance(pred, dict):
+                    pred["recommendedPlan"] = opt_plan
+        except Exception:
+            pass
+    elif isinstance(pred, dict) and pred.get("spotPrice", 0) > 0:
+        import asyncio
+
+        try:
+            spot_px = float(pred["spotPrice"])
+            risk_amt = float(result.get("risk_per_trade") or round(cfg.saved_capital_inr * 0.01, 2))
+            ce_plan, pe_plan = await asyncio.gather(
+                preview_live_option_plan(
+                    db,
+                    symbol=symbol,
+                    spot_price=spot_px,
+                    direction="BUY",
+                    saved_capital=cfg.saved_capital_inr,
+                    risk_per_trade=risk_amt,
+                ),
+                preview_live_option_plan(
+                    db,
+                    symbol=symbol,
+                    spot_price=spot_px,
+                    direction="SELL",
+                    saved_capital=cfg.saved_capital_inr,
+                    risk_per_trade=risk_amt,
+                ),
+                return_exceptions=True,
+            )
+            if not isinstance(ce_plan, Exception) and ce_plan is not None:
+                pred["cePlan"] = ce_plan
+            if not isinstance(pe_plan, Exception) and pe_plan is not None:
+                pred["pePlan"] = pe_plan
+            rec_plan = pred.get("cePlan") if pred.get("direction") == "BUY" else pred.get("pePlan")
+            if rec_plan is not None:
+                pred["recommendedPlan"] = rec_plan
         except Exception:
             pass
 

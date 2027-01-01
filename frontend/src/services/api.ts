@@ -325,6 +325,25 @@ export interface AutotradeOptionPlan {
   liveQuote: boolean;
 }
 
+export interface AutotradePrediction {
+  direction: 'BUY' | 'SELL';
+  optionType: 'CE' | 'PE';
+  biasLabel: string;
+  confidence: 'HIGH' | 'MODERATE' | 'LOW';
+  score: number;
+  spotPrice: number;
+  vwap: number;
+  ema5: number;
+  ema12: number;
+  rsi14: number;
+  h1High: number;
+  h1Low: number;
+  summary: string;
+  recommendedPlan?: AutotradeOptionPlan;
+  cePlan?: AutotradeOptionPlan;
+  pePlan?: AutotradeOptionPlan;
+}
+
 export interface AutotradeResult {
   capital: number;
   required_capital?: number;
@@ -341,6 +360,7 @@ export interface AutotradeResult {
   failover_triggered: boolean;
   message?: string;
   optionPlan?: AutotradeOptionPlan;
+  prediction?: AutotradePrediction;
   angel_one_api?: Record<string, unknown>;
 }
 
@@ -473,7 +493,11 @@ export const backendApi = {
       method: 'POST',
       body: JSON.stringify({ underlying: underlying ?? null }),
     }),
-  approveMarketSignal: (symbol: 'NIFTY 50' | 'SENSEX', timeframe: '1m' | '5m' | '15m' | '1h' = '5m') =>
+  approveMarketSignal: (
+    symbol: 'NIFTY 50' | 'SENSEX',
+    timeframe: '1m' | '5m' | '15m' | '1h' = '5m',
+    directionOverride?: 'BUY' | 'SELL'
+  ) =>
     request<{
       status: string;
       contract: string;
@@ -484,7 +508,11 @@ export const backendApi = {
       quantity: number;
     }>('/autotrade/scheduler/approve-signal', {
       method: 'POST',
-      body: JSON.stringify({ symbol, timeframe }),
+      body: JSON.stringify({
+        symbol,
+        timeframe,
+        ...(directionOverride ? { direction_override: directionOverride } : {}),
+      }),
     }),
   triggerSchedulerTick: (mode?: 'DEMO' | 'PAPER' | 'LIVE') =>
     request<unknown>(`/autotrade/scheduler/tick${mode ? `?mode=${mode}` : ''}`, { method: 'POST' }),

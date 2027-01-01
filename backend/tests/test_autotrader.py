@@ -1621,3 +1621,110 @@ async def test_preview_live_option_plan_returns_real_option_entry_and_1to3_level
         smartapi_client.session.jwt_token = None
         scrip_master.load_records([], source="UNLOADED")
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_strategy_prediction_bearish_pe_and_manual_direction_override(monkeypatch, tmp_path):
+    """
+    Verifies Dashboard Strategy Prediction computes live PE/CE outlook and
+    direction_override=('SELL') allows taking a predicted Put trade even when strategies wait inside 1H range.
+    """
+    from datetime import datetime
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.broker.scrip_master import scrip_master
+    from app.broker.smartapi_client import smartapi_client
+    from app.core.security import encrypt_secret
+    from app.db.models import Base, BrokerCredential, User, UserCapitalConfig
+    from app.strategies.autotrader import IntradayCandle, compute_strategy_prediction
+    from app.workers.autotrade_scheduler import IST, execute_approved_market_signal, get_or_create_scheduler_config
+
+    bearish_bars = [
+        {"timestamp": "2027-01-01 09:15", "open": 82200, "high": 82280, "low": 81780, "close": 82100, "volume": 0},
+        {"timestamp": "2027-01-01 10:15", "open": 82100, "high": 82220, "low": 82020, "close": 82050, "volume": 0},
+        {"timestamp": "2027-01-01 11:45", "open": 82050, "high": 82100, "low": 81920, "close": 81940, "volume": 0},
+        {"timestamp": "2027-01-01 13:30", "open": 81940, "high": 81980, "low": 81840, "close": 81860, "volume": 0},
+    ]
+    pred = compute_strategy_prediction([IntradayCandle(**b) for b in bearish_bars])
+    assert pred is not None
+    assert pred["direction"] == "SELL"
+    assert pred["optionType"] == "PE"
+
+    scrip_master.load_records(
+        [
+            {
+                "exch_seg": "BFO",
+                "name": "SENSEX",
+                "instrumenttype": "OPTIDX",
+                "symbol": "SENSEX07JAN2781800PE",
+                "token": "71088",
+                "strike": "81800.0",
+                "expiry": "07JAN2027",
+                "lotsize": "20",
+            }
+        ],
+        source="TEST_PRED_PE",
+    )
+    smartapi_client.session.connected = True
+    smartapi_client.session.jwt_token = "mock-jwt-pred"
+
+    async def mock_fetch_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+        return 210.0
+
+    placed = []
+
+    async def mock_place(api_key: str, payload: dict):
+        placed.append(payload)
+        return {"status": True, "data": {"orderid": f"PE-{len(placed)}"}}
+
+    async def mock_ob(api_key: str):
+        return [{"orderid": "PE-1", "status": "complete", "averageprice": "210.0", "text": ""}]
+
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
+    monkeypatch.setattr(smartapi_client, "place_order", mock_place)
+    monkeypatch.setattr(smartapi_client, "fetch_order_book", mock_ob)
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'pred_pe.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with factory() as db:
+            cfg = await get_or_create_scheduler_config(db)
+            cfg.active_mode = "LIVE"
+            u = User(email="desk@apex-nse.in", password_hash="x", role="operator", is_active=True)
+            db.add(u)
+            await db.flush()
+            db.add(
+                BrokerCredential(
+                    user_id=u.id,
+                    client_code_enc=encrypt_secret("A12345"),
+                    api_key_enc=encrypt_secret("test-api-key"),
+                    pin_enc=encrypt_secret("1234"),
+                    totp_secret_enc=encrypt_secret("JBSWY3DPEHPK3PXP"),
+                    static_ipv4="16.4.206.20",
+                )
+            )
+            db.add(UserCapitalConfig(user_email="desk@apex-nse.in", saved_capital_inr=10000.0))
+            await db.commit()
+
+            outcome = await execute_approved_market_signal(
+                db,
+                symbol="SENSEX",
+                timeframe="5m",
+                direction_override="SELL",
+                now_ist=datetime(2027, 1, 1, 13, 30, tzinfo=IST),
+                candles_override=bearish_bars,
+            )
+            assert outcome["status"] == "OPENED"
+            assert outcome["contract"] == "SENSEX07JAN2781800PE"
+            assert outcome["strategy"] == "Strategy Prediction (PE)"
+            assert outcome["entryPrice"] == 210.0
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        scrip_master.load_records([], source="UNLOADED")
+        await engine.dispose()

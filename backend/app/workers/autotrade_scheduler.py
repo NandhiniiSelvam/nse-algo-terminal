@@ -2201,12 +2201,13 @@ async def execute_approved_market_signal(
     *,
     symbol: Literal["NIFTY 50", "SENSEX"],
     timeframe: Literal["1m", "5m", "15m", "1h"] = "5m",
+    direction_override: Optional[Literal["BUY", "SELL"]] = None,
     now_ist: Optional[datetime] = None,
     candles_override: Optional[List[Dict[str, Any]]] = None,
     ignore_market_hours: bool = False,
 ) -> Dict[str, Any]:
     """
-    Executes a user-approved ready setup (e.g. '1-Hour Breakout Ready' or 'VWAP Pullback Ready')
+    Executes a user-approved ready setup OR explicit Dashboard Prediction (CE/PE) trade
     directly on Angel One with strict Target OR Stop-Loss exit enforcement.
     """
     async with _tick_lock:
@@ -2290,28 +2291,39 @@ async def execute_approved_market_signal(
             s1_min_capital=s1_min_cap,
             s2_min_capital=s2_min_cap,
         )
-        if not result["trade_valid"]:
+        if not result["trade_valid"] and direction_override is None:
             raise RuntimeError(result.get("message") or f"No valid setup on {symbol} right now.")
+
+        exec_direction: Literal["BUY", "SELL"] = (
+            direction_override
+            if direction_override in ("BUY", "SELL")
+            else result["direction"]
+        )
+        exec_strategy_name = (
+            result["strategy_used"]
+            if result["trade_valid"] and direction_override is None
+            else f"Strategy Prediction ({'CE' if exec_direction == 'BUY' else 'PE'})"
+        )
 
         bar_ts = intraday_objs[-1].timestamp
         dup_hash = hashlib.sha256(
-            f"approved:{mode}:{symbol}:{bar_ts}:{result['strategy_used']}:{result['direction']}".encode("utf-8")
+            f"approved:{mode}:{symbol}:{bar_ts}:{exec_strategy_name}:{exec_direction}".encode("utf-8")
         ).hexdigest()[:24]
 
         contract_obj: Optional[Dict[str, Any]] = None
-        order_qty = result["quantity"]
-        order_entry = result["entry_price"]
-        order_sl = result["stop_loss"]
-        order_target = result["target"]
+        order_qty = max(1, int(result.get("quantity") or 1))
+        order_entry = float(result.get("entry_price") or latest_close)
+        order_sl = float(result.get("stop_loss") or (order_entry - 15.0 if exec_direction == "BUY" else order_entry + 15.0))
+        order_target = float(result.get("target") or (order_entry + 45.0 if exec_direction == "BUY" else max(0.05, order_entry - 45.0)))
         order_lots = 1
-        order_planned_risk = result["risk_per_trade"]
+        order_planned_risk = float(result.get("risk_per_trade") or round(saved_capital * 0.01, 2))
         sl_pts = round(max(2.0, abs(order_entry - order_sl)), 2)
         rr = 3.0
 
         if mode == "LIVE":
             if scrip_master.load_from_cache_if_empty() == 0:
                 await scrip_master.refresh_from_angelone()
-            opt_type: Literal["CE", "PE"] = "CE" if result["direction"] == "BUY" else "PE"
+            opt_type: Literal["CE", "PE"] = "CE" if exec_direction == "BUY" else "PE"
             try:
                 contract, opt_ltp = await _resolve_affordable_live_contract(
                     underlying=symbol,
@@ -2340,8 +2352,8 @@ async def execute_approved_market_signal(
             mode=mode,
             symbol=symbol,
             underlying_key=underlying_key,
-            strategy_name=result["strategy_used"],
-            direction=result["direction"],
+            strategy_name=exec_strategy_name,
+            direction=exec_direction,
             live_api_key=live_api_key,
             contract=contract_obj,
             order_qty=order_qty,
