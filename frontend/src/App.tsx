@@ -5,6 +5,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { EnvironmentBanner } from './components/layout/EnvironmentBanner';
 import { ConfirmLiveModal } from './components/common/ConfirmModal';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -77,11 +78,13 @@ const TerminalShell: React.FC = () => {
 
 export function App() {
   return (
-    <PlatformProvider>
-      <BrowserRouter basename={import.meta.env.BASE_URL}>
-        <TerminalShell />
-      </BrowserRouter>
-    </PlatformProvider>
+    <ErrorBoundary>
+      <PlatformProvider>
+        <BrowserRouter basename={import.meta.env.BASE_URL}>
+          <TerminalShell />
+        </BrowserRouter>
+      </PlatformProvider>
+    </ErrorBoundary>
   );
 }
 

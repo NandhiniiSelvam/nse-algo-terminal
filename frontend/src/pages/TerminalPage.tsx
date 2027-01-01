@@ -23,7 +23,7 @@ import {
 } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
 import { useLiveAngelOneStream } from '../hooks/useLiveAngelOneStream';
-import { applyLiveTickToCandles } from '../utils/liveCandlePatch';
+import { applyLiveTickToCandles, mergeFreshCandles } from '../utils/liveCandlePatch';
 
 interface AutoDeployedPosition {
   id: string;
@@ -348,7 +348,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
         backendApi.getMarketCandles(indexSymbol, tf, tf === '1m' ? '1d' : '5d'),
         backendApi.getLiveOptionChain(targetMarket),
       ]);
-      setCandles(candleRes.candles);
+      setCandles((prev) => mergeFreshCandles(prev, candleRes.candles));
       setSpotPrice(candleRes.latestPrice);
       setChangePct(candleRes.changePct);
       setChartSource(candleRes.source === 'ANGELONE_SMARTAPI' ? 'Angel One Live' : 'Live NSE/BSE');
@@ -428,6 +428,8 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     let mktBusy = false;
     fetchMarketAndChain(market, interval, false);
     if (refreshMs <= 0) return;
+    // Full OHLCV history reloads smoothly every >=5s while useLiveAngelOneStream patches active candles at 0.1s
+    const fullReloadMs = Math.max(refreshMs, 5000);
     const timer = window.setInterval(async () => {
       if (mktBusy) return;
       mktBusy = true;
@@ -436,7 +438,7 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
       } finally {
         mktBusy = false;
       }
-    }, refreshMs);
+    }, fullReloadMs);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [market, interval, refreshMs, autoDeployEnabled, savedCapitalInr]);

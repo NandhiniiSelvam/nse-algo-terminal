@@ -17,13 +17,14 @@ export function applyLiveTickToCandles(
   unixTime: number,
   tf: '1m' | '5m' | '15m' | '1h'
 ): CandlePoint[] {
-  if (prev.length === 0 || !Number.isFinite(livePrice) || livePrice <= 0) {
+  if (prev.length === 0 || !Number.isFinite(livePrice) || livePrice <= 0 || !Number.isFinite(unixTime)) {
     return prev;
   }
 
   const last = prev[prev.length - 1];
+  const safeUnixTime = Math.max(unixTime, last.time);
   const stepSec = TF_SECONDS[tf] ?? 300;
-  const elapsed = unixTime - last.time;
+  const elapsed = safeUnixTime - last.time;
 
   if (elapsed >= stepSec) {
     const bucketOffset = Math.floor(elapsed / stepSec) * stepSec;
@@ -46,4 +47,28 @@ export function applyLiveTickToCandles(
     close: Number(livePrice.toFixed(2)),
   };
   return [...prev.slice(0, -1), updated];
+}
+
+/**
+ * Merges incoming backend candle history without regressing an already-advanced live streaming bar
+ * or triggering redundant React re-renders when bars are unchanged.
+ */
+export function mergeFreshCandles(prev: CandlePoint[], incoming: CandlePoint[]): CandlePoint[] {
+  if (!incoming || incoming.length === 0) return prev;
+  if (!prev || prev.length === 0) return incoming;
+
+  const prevLast = prev[prev.length - 1];
+  const incLast = incoming[incoming.length - 1];
+  if (
+    prev[0].time === incoming[0].time &&
+    prev.length === incoming.length &&
+    prevLast.time === incLast.time &&
+    prevLast.close === incLast.close
+  ) {
+    return prev;
+  }
+  if (prev[0].time === incoming[0].time && prevLast.time > incLast.time) {
+    return [...incoming, prevLast];
+  }
+  return incoming;
 }

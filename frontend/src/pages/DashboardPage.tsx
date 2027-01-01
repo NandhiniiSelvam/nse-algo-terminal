@@ -19,7 +19,7 @@ import { DEMO_NIFTY_CANDLES } from '../data/demoData';
 import { AutotradeResult, backendApi, isBackendConfigured, SchedulerStatusResponse } from '../services/api';
 import { runClientAutotradeEngine, SimCandle } from '../services/autotradeEngine';
 import { useLiveAngelOneStream } from '../hooks/useLiveAngelOneStream';
-import { applyLiveTickToCandles } from '../utils/liveCandlePatch';
+import { applyLiveTickToCandles, mergeFreshCandles } from '../utils/liveCandlePatch';
 
 const SCHED_CACHE_KEY = 'apex_cache_sched_status_v1';
 
@@ -142,7 +142,7 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
     setLoading(true);
     try {
       const data = await backendApi.getMarketCandles(symbol, intervalVal, '5d');
-      setCandles(data.candles);
+      setCandles((prev) => mergeFreshCandles(prev, data.candles));
       setQuote({ price: data.latestPrice, changePct: data.changePct });
       setFeedLabel(data.source === 'ANGELONE_SMARTAPI' ? 'Angel One Live' : 'Live Market');
       writeCachedJson(`apex_cache_candles_${symbol}_${intervalVal}`, {
