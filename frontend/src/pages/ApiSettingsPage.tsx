@@ -240,6 +240,8 @@ export const ApiSettingsPage: React.FC = () => {
             <label className="mb-1 block text-slate-400">Angel One Client Code</label>
             <input
               required
+              name="angelone_client_code"
+              autoComplete="off"
               value={clientCode}
               onChange={(e) => setClientCode(e.target.value)}
               placeholder="Your Angel One login ID (e.g. A123456)"
@@ -250,6 +252,8 @@ export const ApiSettingsPage: React.FC = () => {
             <label className="mb-1 block text-slate-400">SmartAPI Key (Encrypted Server-Side)</label>
             <input
               required
+              name="angelone_api_key"
+              autoComplete="new-password"
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
@@ -261,6 +265,8 @@ export const ApiSettingsPage: React.FC = () => {
             <label className="mb-1 block text-slate-400">Angel One MPIN</label>
             <input
               required
+              name="angelone_mpin"
+              autoComplete="new-password"
               type="password"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
@@ -272,6 +278,8 @@ export const ApiSettingsPage: React.FC = () => {
             <label className="mb-1 block text-slate-400">TOTP Secret Key</label>
             <input
               required
+              name="angelone_totp_secret"
+              autoComplete="off"
               type="password"
               value={totpSecret}
               onChange={(e) => setTotpSecret(e.target.value)}

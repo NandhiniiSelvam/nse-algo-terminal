@@ -180,7 +180,7 @@ class SmartApiClient:
         resolved_timeout = (
             timeout
             if isinstance(timeout, httpx.Timeout)
-            else httpx.Timeout(connect=10.0, read=float(timeout), write=10.0, pool=10.0)
+            else httpx.Timeout(connect=4.5, read=float(timeout), write=5.0, pool=5.0)
         )
         return httpx.AsyncClient(timeout=resolved_timeout, proxy=proxy_url)
 

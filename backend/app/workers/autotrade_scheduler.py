@@ -308,7 +308,7 @@ async def ensure_live_smartapi_session(db: AsyncSession, *, force_relogin: bool 
         from app.db.models import User
 
         settings = get_settings()
-        res = await db.execute(select(BrokerCredential).limit(1))
+        res = await db.execute(select(BrokerCredential).order_by(BrokerCredential.updated_at.desc()).limit(1))
         cred = res.scalar_one_or_none()
 
         # Optional Render/env auto-provisioning for zero-typing morning TOTP login
@@ -1020,7 +1020,10 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
 
     live_api_key: Optional[str] = None
     if cfg.active_mode == "LIVE":
-        live_api_key = await _ensure_live_smartapi_session(db)
+        try:
+            live_api_key = await asyncio.wait_for(_ensure_live_smartapi_session(db), timeout=5.0)
+        except Exception:
+            live_api_key = None
 
     smartapi_positions: List[Dict[str, Any]] = []
     smartapi_orders: List[Dict[str, Any]] = []
@@ -1028,19 +1031,25 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
     broker_sync_source = "LOCAL_DB"
 
     if live_api_key and smartapi_client.session.connected:
-        pos_res_api, ord_res_api, trd_res_api = await asyncio.gather(
-            smartapi_client.fetch_positions(api_key=live_api_key),
-            smartapi_client.fetch_order_book(api_key=live_api_key),
-            smartapi_client.fetch_trade_book(api_key=live_api_key),
-            return_exceptions=True,
-        )
-        if not isinstance(pos_res_api, Exception):
-            smartapi_positions = pos_res_api
-            broker_sync_source = "ANGELONE_SMARTAPI"
-        if not isinstance(ord_res_api, Exception):
-            smartapi_orders = ord_res_api
-        if not isinstance(trd_res_api, Exception):
-            smartapi_fills = trd_res_api
+        try:
+            pos_res_api, ord_res_api, trd_res_api = await asyncio.wait_for(
+                asyncio.gather(
+                    smartapi_client.fetch_positions(api_key=live_api_key),
+                    smartapi_client.fetch_order_book(api_key=live_api_key),
+                    smartapi_client.fetch_trade_book(api_key=live_api_key),
+                    return_exceptions=True,
+                ),
+                timeout=5.5,
+            )
+            if not isinstance(pos_res_api, Exception):
+                smartapi_positions = pos_res_api
+                broker_sync_source = "ANGELONE_SMARTAPI"
+            if not isinstance(ord_res_api, Exception):
+                smartapi_orders = ord_res_api
+            if not isinstance(trd_res_api, Exception):
+                smartapi_fills = trd_res_api
+        except Exception as exc:
+            logger.warning("SmartAPI broker sync timed out or failed in scheduler status: %s", exc)
 
     def _infer_underlying(sym: str) -> str:
         up = sym.upper()

@@ -25,7 +25,7 @@ async def _optional_angel_api_key(db: AsyncSession) -> Optional[str]:
     key = await _ensure_live_smartapi_session(db)
     if key:
         return key
-    res = await db.execute(select(BrokerCredential).limit(1))
+    res = await db.execute(select(BrokerCredential).order_by(BrokerCredential.updated_at.desc()).limit(1))
     cred = res.scalar_one_or_none()
     if cred and cred.api_key_enc:
         try:
