@@ -423,6 +423,9 @@ def _is_trading_window(now_ist: datetime) -> bool:
     return "09:45" <= hhmm <= "15:25"
 
 
+_EXIT_IN_FLIGHT: set[str] = set()
+
+
 async def _execute_position_exit(
     db: AsyncSession,
     *,
@@ -439,6 +442,44 @@ async def _execute_position_exit(
     raise_on_broker_error: bool = False,
 ) -> float:
     """Cancels pending SL order, places MARKET exit on Angel One (if not flat), records Trade, and deletes Position."""
+    if open_pos.id in _EXIT_IN_FLIGHT:
+        return 0.0
+    _EXIT_IN_FLIGHT.add(open_pos.id)
+    try:
+        return await _execute_position_exit_locked(
+            db,
+            open_pos=open_pos,
+            risk=risk,
+            mode=mode,
+            live_api_key=live_api_key,
+            display_symbol=display_symbol,
+            default_token=default_token,
+            default_exchange=default_exchange,
+            exit_reason=exit_reason,
+            exit_price=exit_price,
+            broker_already_flat=broker_already_flat,
+            raise_on_broker_error=raise_on_broker_error,
+        )
+    finally:
+        _EXIT_IN_FLIGHT.discard(open_pos.id)
+
+
+async def _execute_position_exit_locked(
+    db: AsyncSession,
+    *,
+    open_pos: Position,
+    risk: Any,
+    mode: str,
+    live_api_key: Optional[str],
+    display_symbol: str,
+    default_token: str,
+    default_exchange: str,
+    exit_reason: str,
+    exit_price: float,
+    broker_already_flat: bool = False,
+    raise_on_broker_error: bool = False,
+) -> float:
+    from sqlalchemy import delete as sa_delete
     is_long = open_pos.side in ("BUY", "LONG")
     realized_pnl = round(
         ((exit_price - open_pos.entry_premium) if is_long else (open_pos.entry_premium - exit_price))
@@ -522,6 +563,11 @@ async def _execute_position_exit(
         except Exception:
             pass
 
+    # Atomically claim & delete the Position row so concurrent ticks/polls cannot insert duplicate Trade rows
+    claim_res = await db.execute(sa_delete(Position).where(Position.id == open_pos.id))
+    if not getattr(claim_res, "rowcount", 0):
+        return 0.0
+
     db.add(
         Trade(
             id=f"trd-{uuid.uuid4().hex[:10]}",
@@ -562,7 +608,6 @@ async def _execute_position_exit(
             message=f"{open_pos.strategy_name} exited @ ₹{exit_price} · Net P&L: ₹{realized_pnl}",
         )
     )
-    await db.delete(open_pos)
     return realized_pnl
 
 

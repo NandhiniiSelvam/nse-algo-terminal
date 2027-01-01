@@ -202,8 +202,8 @@ export function runClientAutotradeEngine(params: {
   logs.push(`[1H Range] High=₹${h1High}, Low=₹${h1Low} | EMA5=${ema5.toFixed(2)}, EMA12=${ema12.toFixed(2)}, RSI14=${rsi}`);
 
   let s2Dir: 'BUY' | 'SELL' | 'NONE' = 'NONE';
-  if ((latest.close > h1High || latest.high > h1High) && ema5 > ema12 && rsi > 50) s2Dir = 'BUY';
-  if ((latest.close < h1Low || latest.low < h1Low) && ema5 < ema12 && rsi < 50) s2Dir = 'SELL';
+  if (latest.close > h1High && ema5 > ema12 && rsi > 50) s2Dir = 'BUY';
+  if (latest.close < h1Low && ema5 < ema12 && rsi < 50) s2Dir = 'SELL';
 
   if (s2Dir === 'NONE') {
     logs.push('[1-Hour Breakout] Breakout or EMA/RSI filter rejected -> No valid trade today.');

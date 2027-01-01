@@ -265,20 +265,20 @@ def _evaluate_one_hour_breakout(
     logs.append(f"[1H Filters] EMA5={ema5:.2f}, EMA12={ema12:.2f}, RSI14={rsi14:.2f}, Latest Close={latest.close}.")
 
     direction: Literal["BUY", "SELL", "NONE"] = "NONE"
-    if latest.close > h1_high or latest.high > h1_high:
+    if latest.close > h1_high:
         if ema5 > ema12 and rsi14 > 50.0:
             direction = "BUY"
         else:
             logs.append("[1H BUY Rejected] Requires EMA5 > EMA12 and RSI14 > 50.")
             return {"valid": False, "logs": logs}
-    elif latest.close < h1_low or latest.low < h1_low:
+    elif latest.close < h1_low:
         if ema5 < ema12 and rsi14 < 50.0:
             direction = "SELL"
         else:
             logs.append("[1H SELL Rejected] Requires EMA5 < EMA12 and RSI14 < 50.")
             return {"valid": False, "logs": logs}
     else:
-        logs.append(f"[1H Range Hold] Price {latest.close} stayed inside [{h1_low}, {h1_high}] -> NO TRADE.")
+        logs.append(f"[1H Range Hold] Price {latest.close} closed inside [{h1_low}, {h1_high}] -> NO TRADE.")
         return {"valid": False, "logs": logs}
 
     entry_price = round(latest.close, 2)
