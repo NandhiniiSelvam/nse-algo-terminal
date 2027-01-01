@@ -51,6 +51,17 @@ def create_app() -> FastAPI:
 
     app.include_router(v1_router)
     app.include_router(ws_router)
+
+    @app.get("/", include_in_schema=False)
+    async def root_status() -> dict:
+        return {
+            "status": "ok",
+            "service": "APEX NSE Algo Terminal API",
+            "health": "/api/v1/health",
+            "egressIp": "/api/v1/broker/egress-ip",
+            "frontendUrl": "https://nandhiniiselvam.github.io/nse-algo-terminal/",
+        }
+
     return app
 
 
