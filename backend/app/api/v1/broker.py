@@ -29,8 +29,23 @@ class WsSubscribeRequest(BaseModel):
 async def get_broker_status(db: AsyncSession = Depends(get_db)) -> dict:
     if not smartapi_client.session.connected:
         await ensure_live_smartapi_session(db, force_relogin=False)
+    cred_res = await db.execute(select(BrokerCredential).limit(1))
+    cred = cred_res.scalar_one_or_none()
+    client_masked = ""
+    if cred and cred.client_code_enc:
+        try:
+            raw_code = decrypt_secret(cred.client_code_enc)
+            client_masked = f"{raw_code[:2]}***{raw_code[-2:]}" if len(raw_code) > 4 else "***"
+        except Exception:
+            client_masked = "***"
     return {
         "smartApi": smartapi_client.status_snapshot(),
+        "autoLogin": {
+            "autoTotpConfigured": bool(cred and cred.totp_secret_enc and cred.api_key_enc),
+            "clientCodeMasked": client_masked,
+            "staticIpv4": cred.static_ipv4 if cred else "",
+            "lastLoginAt": cred.session_last_login_at.isoformat() if cred and cred.session_last_login_at else None,
+        },
         "scripMaster": {
             "source": scrip_master.source,
             "lastRefreshedAt": scrip_master.last_refreshed_at,

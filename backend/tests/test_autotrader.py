@@ -1326,3 +1326,298 @@ async def test_spot_zero_volume_vwap_and_otm_fallback_within_10k(monkeypatch, tm
         smartapi_client.session.jwt_token = None
         scrip_master.load_records([], source="UNLOADED")
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_premarket_morning_totp_autologin_and_env_provisioning(monkeypatch, tmp_path):
+    """
+    Verifies zero-manual-typing morning TOTP login before market open (08:45–09:45 IST)
+    and optional env-based BrokerCredential auto-provisioning.
+    """
+    from datetime import datetime
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.broker.smartapi_client import smartapi_client
+    from app.db.models import Base, BrokerCredential, User
+    from app.workers.autotrade_scheduler import IST, get_or_create_scheduler_config, run_trading_day_tick
+
+    monkeypatch.setenv("ANGELONE_CLIENT_CODE", "ENV999")
+    monkeypatch.setenv("ANGELONE_API_KEY", "env-api-key")
+    monkeypatch.setenv("ANGELONE_PIN", "4321")
+    monkeypatch.setenv("ANGELONE_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+    monkeypatch.setenv("ANGELONE_STATIC_IPV4", "16.4.206.20")
+    get_settings.cache_clear()
+
+    login_calls = []
+
+    async def mock_auth(client_code: str, api_key: str, pin: str, totp_secret: str, static_ipv4: str = ""):
+        login_calls.append((client_code, api_key, totp_secret, static_ipv4))
+        smartapi_client.session.connected = True
+        smartapi_client.session.jwt_token = "morning-jwt"
+        smartapi_client.session.refresh_token = "morning-ref"
+        smartapi_client.session.feed_token = "morning-feed"
+        return {"connected": True, "apiKey": api_key}
+
+    monkeypatch.setattr(smartapi_client, "authenticate_with_totp", mock_auth)
+    smartapi_client.session.connected = False
+    smartapi_client.session.jwt_token = None
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'premarket_totp.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    premarket_ist = datetime(2027, 1, 1, 8, 55, tzinfo=IST)  # Friday 08:55 IST (weekday)
+    try:
+        async with factory() as db:
+            db.add(User(email=get_settings().DEFAULT_OPERATOR_EMAIL, password_hash="x", role="operator", is_active=True))
+            await db.flush()
+            cfg = await get_or_create_scheduler_config(db)
+            cfg.active_mode = "LIVE"
+            await db.commit()
+
+            res = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=premarket_ist,
+                ignore_market_hours=False,
+            )
+            assert res["executed"] is False
+            assert "Pre-market auto-TOTP login active" in res["reason"]
+            assert len(login_calls) == 1
+            assert login_calls[0][0] == "ENV999"
+            assert login_calls[0][2] == "JBSWY3DPEHPK3PXP"
+
+            cred = (await db.execute(select(BrokerCredential).limit(1))).scalar_one()
+            assert cred.session_last_login_at is not None
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        get_settings.cache_clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_build_live_status_surfaces_smartapi_fills_and_local_db_fallback(monkeypatch, tmp_path):
+    """
+    Verifies live trades show up reliably even when SmartAPI getPosition() lags/returns empty:
+    1. Synthesizes open & closed NIFTY/SENSEX trades from TradeBook / OrderBook fills.
+    2. Retains active local DB positions when not yet present or flat in SmartAPI positions.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.broker.scrip_master import scrip_master
+    from app.broker.smartapi_client import smartapi_client
+    from app.core.security import encrypt_secret
+    from app.db.models import Base, BrokerCredential, Position, User
+    from app.workers.autotrade_scheduler import build_live_scheduler_status, get_or_create_scheduler_config
+
+    scrip_master.load_records(
+        [
+            {
+                "exch_seg": "BFO",
+                "name": "SENSEX",
+                "instrumenttype": "OPTIDX",
+                "symbol": "SENSEX07JAN2784400CE",
+                "token": "71002",
+                "strike": "84400.0",
+                "expiry": "07JAN2027",
+                "lotsize": "20",
+            }
+        ],
+        source="TEST_FILLS",
+    )
+    smartapi_client.session.connected = True
+    smartapi_client.session.jwt_token = "live-jwt"
+
+    async def mock_positions(api_key: str):
+        return []  # Simulate lagging or empty net-position endpoint
+
+    async def mock_orders(api_key: str):
+        return []
+
+    async def mock_trades(api_key: str):
+        return [
+            {
+                "orderid": "ORD-OPEN-1",
+                "tradingsymbol": "NIFTY07JAN2725200CE",
+                "exchange": "NFO",
+                "symboltoken": "45001",
+                "transactiontype": "BUY",
+                "filledshares": "65",
+                "fillprice": "100.0",
+                "filltime": "10:15:00",
+            },
+            {
+                "orderid": "ORD-CLOSED-B",
+                "tradingsymbol": "SENSEX07JAN2784200PE",
+                "exchange": "BFO",
+                "symboltoken": "71010",
+                "transactiontype": "BUY",
+                "filledshares": "20",
+                "fillprice": "200.0",
+                "filltime": "09:50:00",
+            },
+            {
+                "orderid": "ORD-CLOSED-S",
+                "tradingsymbol": "SENSEX07JAN2784200PE",
+                "exchange": "BFO",
+                "symboltoken": "71010",
+                "transactiontype": "SELL",
+                "filledshares": "20",
+                "fillprice": "230.0",
+                "filltime": "10:05:00",
+            },
+        ]
+
+    async def mock_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+        if "25200" in tradingsymbol:
+            return 118.0
+        if "84400" in tradingsymbol:
+            return 330.0
+        return 100.0
+
+    monkeypatch.setattr(smartapi_client, "fetch_positions", mock_positions)
+    monkeypatch.setattr(smartapi_client, "fetch_order_book", mock_orders)
+    monkeypatch.setattr(smartapi_client, "fetch_trade_book", mock_trades)
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_ltp)
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'status_fills.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with factory() as db:
+            u = User(email="desk@apex-nse.in", password_hash="x", role="operator", is_active=True)
+            db.add(u)
+            await db.flush()
+            db.add(
+                BrokerCredential(
+                    user_id=u.id,
+                    client_code_enc=encrypt_secret("A12345"),
+                    api_key_enc=encrypt_secret("test-api-key"),
+                    pin_enc=encrypt_secret("1234"),
+                    totp_secret_enc=encrypt_secret("JBSWY3DPEHPK3PXP"),
+                    static_ipv4="16.4.206.20",
+                )
+            )
+            cfg = await get_or_create_scheduler_config(db)
+            cfg.active_mode = "LIVE"
+            db.add(
+                Position(
+                    id="pos-sensex-db-1",
+                    execution_env="LIVE",
+                    symbol="SENSEX07JAN2784400CE",
+                    underlying="SENSEX",
+                    expiry="07JAN2027",
+                    strategy_name="VWAP Pullback",
+                    side="BUY",
+                    quantity=20,
+                    entry_premium=320.0,
+                    current_premium=320.0,
+                    stop_loss_price=315.0,
+                    target_price=335.0,
+                    planned_risk_inr=100.0,
+                )
+            )
+            await db.commit()
+
+            status = await build_live_scheduler_status(db)
+            open_syms = {p["symbol"]: p for p in status["openPositions"]}
+            assert "NIFTY07JAN2725200CE" in open_syms
+            assert open_syms["NIFTY07JAN2725200CE"]["currentPremium"] == 118.0
+            assert open_syms["NIFTY07JAN2725200CE"]["unrealizedPnlInr"] == 1170.0
+            assert "SENSEX07JAN2784400CE" in open_syms
+            assert open_syms["SENSEX07JAN2784400CE"]["currentPremium"] == 330.0
+            closed_syms = {t["symbol"]: t for t in status["recentTrades"]}
+            assert "SENSEX07JAN2784200PE" in closed_syms
+            assert closed_syms["SENSEX07JAN2784200PE"]["netPnlInr"] == 600.0
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        scrip_master.load_records([], source="UNLOADED")
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_preview_live_option_plan_returns_real_option_entry_and_1to3_levels(monkeypatch, tmp_path):
+    """Verifies Bot Status preview attaches real Option Contract, Entry LTP, 1% SL & 1:3 Target."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.broker.scrip_master import scrip_master
+    from app.broker.smartapi_client import smartapi_client
+    from app.core.security import encrypt_secret
+    from app.db.models import Base, BrokerCredential, User
+    from app.workers.autotrade_scheduler import preview_live_option_plan
+
+    scrip_master.load_records(
+        [
+            {
+                "exch_seg": "BFO",
+                "name": "SENSEX",
+                "instrumenttype": "OPTIDX",
+                "symbol": "SENSEX07JAN2784400CE",
+                "token": "71002",
+                "strike": "84400.0",
+                "expiry": "07JAN2027",
+                "lotsize": "20",
+            }
+        ],
+        source="TEST_PREVIEW",
+    )
+    smartapi_client.session.connected = True
+    smartapi_client.session.jwt_token = "mock-jwt-preview"
+
+    async def mock_fetch_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+        return 320.0
+
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'preview_plan.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with factory() as db:
+            u = User(email="desk@apex-nse.in", password_hash="x", role="operator", is_active=True)
+            db.add(u)
+            await db.flush()
+            db.add(
+                BrokerCredential(
+                    user_id=u.id,
+                    client_code_enc=encrypt_secret("A12345"),
+                    api_key_enc=encrypt_secret("test-api-key"),
+                    pin_enc=encrypt_secret("1234"),
+                    totp_secret_enc=encrypt_secret("JBSWY3DPEHPK3PXP"),
+                    static_ipv4="16.4.206.20",
+                )
+            )
+            await db.commit()
+
+            plan = await preview_live_option_plan(
+                db,
+                symbol="SENSEX",
+                spot_price=84060.0,
+                direction="BUY",
+                saved_capital=10000.0,
+                risk_per_trade=100.0,
+            )
+            assert plan is not None
+            assert plan["contractSymbol"] == "SENSEX07JAN2784400CE"
+            assert plan["quantity"] == 20
+            assert plan["entryPrice"] == 320.0
+            assert plan["stopLoss"] == 315.0
+            assert plan["target"] == 335.0
+            assert plan["liveQuote"] is True
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        scrip_master.load_records([], source="UNLOADED")
+        await engine.dispose()

@@ -220,11 +220,12 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
     }
     let mktBusy = false;
     loadMarket(tf);
+    checkSignalNow(tf);
     const timer = window.setInterval(async () => {
       if (mktBusy) return;
       mktBusy = true;
       try {
-        await loadMarket(tf);
+        await Promise.all([loadMarket(tf), checkSignalNow(tf)]);
       } finally {
         mktBusy = false;
       }
@@ -326,14 +327,32 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
           </p>
         ) : signal?.trade_valid ? (
           <div className="mt-2.5 space-y-2.5">
-            <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
-              <span className="text-emerald-300">
-                {signal.direction === 'BUY' ? 'LONG (CE)' : 'SHORT (PE)'} · Qty {signal.quantity}
-              </span>
-              <span>Entry: ₹{signal.entry_price}</span>
-              <span className="text-rose-300">SL: ₹{signal.stop_loss}</span>
-              <span className="text-emerald-300">Target: ₹{signal.target}</span>
-            </div>
+            {signal.optionPlan && signal.optionPlan.entryPrice > 0 ? (
+              <>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-300">
+                  <span className="font-semibold text-emerald-300">
+                    {signal.optionPlan.contractSymbol} ({signal.optionPlan.lots} lot · {signal.optionPlan.quantity} qty)
+                  </span>
+                  <span>Entry: ₹{signal.optionPlan.entryPrice}</span>
+                  <span className="text-rose-300">SL: ₹{signal.optionPlan.stopLoss}</span>
+                  <span className="text-emerald-300">Target: ₹{signal.optionPlan.target}</span>
+                </div>
+                <div className="font-mono text-[10px] text-slate-500">
+                  Index Spot {signal.direction === 'BUY' ? 'LONG' : 'SHORT'}: ₹{signal.entry_price} · SL ₹{signal.stop_loss} · Target ₹{signal.target}
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
+                <span className="text-emerald-300">
+                  {signal.optionPlan?.contractSymbol
+                    ? `${signal.optionPlan.contractSymbol} · Qty ${signal.optionPlan.quantity}`
+                    : `${signal.direction === 'BUY' ? 'LONG (CE)' : 'SHORT (PE)'} · Spot`}
+                </span>
+                <span>Spot Entry: ₹{signal.entry_price}</span>
+                <span className="text-rose-300">SL: ₹{signal.stop_loss}</span>
+                <span className="text-emerald-300">Target: ₹{signal.target}</span>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
               <span className="text-[11px] text-slate-400">
                 Places live CE/PE option · closes strictly at <strong className="text-slate-200">Target or SL</strong>

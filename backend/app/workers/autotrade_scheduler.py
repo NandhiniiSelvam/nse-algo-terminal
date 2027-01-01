@@ -66,6 +66,110 @@ def _sl_limit_price(trigger_price: float) -> float:
     return _round_tick(max(0.05, trig - buffer))
 
 
+async def preview_live_option_plan(
+    db: AsyncSession,
+    *,
+    symbol: str,
+    spot_price: float,
+    direction: Literal["BUY", "SELL"],
+    saved_capital: float,
+    risk_per_trade: float,
+) -> Optional[Dict[str, Any]]:
+    """Resolves exact Option contract, live Entry premium, 1% SL, 1:3 Target & real Lot Qty for Bot Status preview."""
+    underlying = "NIFTY" if symbol == "NIFTY 50" else "SENSEX"
+    opt_type: Literal["CE", "PE"] = "CE" if direction == "BUY" else "PE"
+    now_ist = datetime.now(IST)
+
+    candidates = scrip_master.resolve_option_candidates(
+        underlying=underlying,
+        spot_price=spot_price,
+        option_type=opt_type,
+        today_date=now_ist.date(),
+        max_candidates=6,
+    )
+    if not candidates:
+        return None
+
+    live_api_key = await ensure_live_smartapi_session(db, force_relogin=False)
+    contract = candidates[0]
+    opt_ltp = 0.0
+    live_quote = False
+
+    if live_api_key and smartapi_client.session.connected:
+        try:
+            contract, opt_ltp = await _resolve_affordable_live_contract(
+                underlying=underlying,
+                spot_price=spot_price,
+                option_type=opt_type,
+                today_date=now_ist.date(),
+                live_api_key=live_api_key,
+                saved_capital=saved_capital,
+            )
+            live_quote = opt_ltp > 0
+        except Exception:
+            for cand in candidates[:2]:
+                try:
+                    p = await smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=cand["exchange"],
+                        tradingsymbol=cand["symbol"],
+                        symboltoken=cand["token"],
+                    )
+                    if p > 0:
+                        contract = cand
+                        opt_ltp = round(float(p), 2)
+                        live_quote = True
+                        break
+                except Exception:
+                    continue
+
+    lotsize = int(contract.get("lotsize") or (20 if underlying == "SENSEX" else 65))
+    risk = await get_or_create_today_risk(db, "LIVE")
+    rem_daily_budget = max(0.0, risk.daily_max_loss_inr + min(0.0, risk.realized_pnl_inr))
+    effective_budget = min(risk_per_trade, rem_daily_budget) if rem_daily_budget > 0 else risk_per_trade
+
+    if opt_ltp > 0:
+        from app.strategies.autotrader import DEFAULT_REWARD_RATIO
+
+        max_sl_pts = round(effective_budget / lotsize, 2)
+        sl_pts = round(min(max_sl_pts, max(2.0, opt_ltp * 0.15)), 2) if max_sl_pts >= 2.0 else round(max(2.0, opt_ltp * 0.10), 2)
+        cost_one_lot = round(opt_ltp * lotsize, 2)
+        lots = (
+            min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_budget // (sl_pts * lotsize))))
+            if cost_one_lot > 0 and saved_capital >= cost_one_lot
+            else 1
+        )
+        qty = lots * lotsize
+        entry_px = round(opt_ltp, 2)
+        sl_px = _round_tick(max(0.05, entry_px - sl_pts))
+        tgt_px = _round_tick(entry_px + sl_pts * DEFAULT_REWARD_RATIO)
+        est_val = round(entry_px * qty, 2)
+    else:
+        qty = lotsize
+        lots = 1
+        entry_px = 0.0
+        sl_px = 0.0
+        tgt_px = 0.0
+        est_val = 0.0
+
+    return {
+        "contractSymbol": contract["symbol"],
+        "symbolToken": contract["token"],
+        "exchange": contract["exchange"],
+        "optionType": opt_type,
+        "strike": float(contract.get("strike") or 0),
+        "expiry": str(contract.get("expiry") or ""),
+        "quantity": qty,
+        "lots": lots,
+        "lotSize": lotsize,
+        "entryPrice": entry_px,
+        "stopLoss": sl_px,
+        "target": tgt_px,
+        "estimatedOrderValueInr": est_val,
+        "liveQuote": live_quote,
+    }
+
+
 async def _resolve_affordable_live_contract(
     *,
     underlying: str,
@@ -180,8 +284,54 @@ async def ensure_live_smartapi_session(db: AsyncSession, *, force_relogin: bool 
     3. Automatically performs TOTP re-login via stored encrypted vault secrets if missing/expired.
     """
     async with _smartapi_auth_lock:
+        from app.core.config import get_settings
+        from app.core.security import encrypt_secret
+        from app.db.models import User
+
+        settings = get_settings()
         res = await db.execute(select(BrokerCredential).limit(1))
         cred = res.scalar_one_or_none()
+
+        # Optional Render/env auto-provisioning for zero-typing morning TOTP login
+        env_client = (settings.ANGELONE_CLIENT_CODE or "").strip()
+        env_key = (settings.ANGELONE_API_KEY or "").strip()
+        env_pin = (settings.ANGELONE_PIN or "").strip()
+        env_totp = (settings.ANGELONE_TOTP_SECRET or "").strip()
+        env_ip = (settings.ANGELONE_STATIC_IPV4 or "").strip()
+
+        if env_client and env_key and env_pin and env_totp:
+            if cred is None:
+                user_res = await db.execute(
+                    select(User).where(User.email == settings.DEFAULT_OPERATOR_EMAIL)
+                )
+                operator = user_res.scalar_one_or_none()
+                if operator is None:
+                    operator_res = await db.execute(select(User).limit(1))
+                    operator = operator_res.scalar_one_or_none()
+                if operator is not None:
+                    cred = BrokerCredential(
+                        user_id=operator.id,
+                        broker_name="Angel One",
+                        client_code_enc=encrypt_secret(env_client),
+                        api_key_enc=encrypt_secret(env_key),
+                        pin_enc=encrypt_secret(env_pin),
+                        totp_secret_enc=encrypt_secret(env_totp),
+                        static_ipv4=env_ip or "16.4.206.20",
+                        max_ops=settings.ANGELONE_MAX_OPS,
+                    )
+                    db.add(cred)
+                    await db.commit()
+                    await db.refresh(cred)
+            elif not cred.totp_secret_enc or not cred.api_key_enc or not cred.pin_enc or not cred.client_code_enc:
+                cred.client_code_enc = cred.client_code_enc or encrypt_secret(env_client)
+                cred.api_key_enc = cred.api_key_enc or encrypt_secret(env_key)
+                cred.pin_enc = cred.pin_enc or encrypt_secret(env_pin)
+                cred.totp_secret_enc = cred.totp_secret_enc or encrypt_secret(env_totp)
+                if env_ip and not cred.static_ipv4:
+                    cred.static_ipv4 = env_ip
+                await db.commit()
+                await db.refresh(cred)
+
         if cred is None or not cred.api_key_enc:
             return None
         try:
@@ -1071,31 +1221,199 @@ async def build_live_scheduler_status(db: AsyncSession) -> Dict[str, Any]:
                 }
             )
 
-    # Also expose any local DB positions if broker didn't report them (PAPER/DEMO or offline)
-    if broker_sync_source != "ANGELONE_SMARTAPI":
-        for p in db_positions:
-            if p.symbol.upper() in seen_open_syms:
-                continue
-            total_unrealized = round(total_unrealized + p.unrealized_pnl_inr, 2)
-            serialized_positions.append(
+    broker_flat_syms = {
+        str(bp.get("tradingsymbol") or "").upper()
+        for bp in smartapi_positions
+        if int(float(bp.get("netqty") or 0)) == 0
+    }
+    closed_sym_set = {str(t.get("symbol") or "").upper() for t in broker_closed_trades}
+
+    # Synthesize open/closed NIFTY & SENSEX option trades from SmartAPI TradeBook / completed OrderBook
+    # in case getPosition() lags or omits recently executed orders.
+    if broker_sync_source == "ANGELONE_SMARTAPI":
+        fills_by_sym: Dict[str, Dict[str, Any]] = {}
+        seen_fill_order_ids: set[str] = set()
+
+        def _acc_fill(row: Dict[str, Any], is_orderbook: bool = False) -> None:
+            sym_r = str(row.get("tradingsymbol") or "").strip()
+            sym_r_up = sym_r.upper()
+            und_r = _infer_underlying(sym_r)
+            if not sym_r or und_r not in ("NIFTY", "SENSEX"):
+                return
+            oid = str(row.get("orderid") or row.get("tradeid") or "").strip()
+            if is_orderbook:
+                st_r = str(row.get("status") or "").strip().lower()
+                if st_r not in ("complete", "traded", "filled"):
+                    return
+                if oid and oid in seen_fill_order_ids:
+                    return
+            elif oid:
+                seen_fill_order_ids.add(oid)
+
+            qty_r = int(float(row.get("filledshares") or row.get("quantity") or 0))
+            px_r = float(row.get("fillprice") or row.get("averageprice") or row.get("price") or 0)
+            side_r = str(row.get("transactiontype") or "").strip().upper()
+            if qty_r <= 0 or side_r not in ("BUY", "SELL"):
+                return
+            bucket = fills_by_sym.setdefault(
+                sym_r_up,
                 {
-                    "id": p.id,
-                    "env": p.execution_env,
-                    "symbol": p.symbol,
-                    "underlying": p.underlying,
-                    "strategyName": p.strategy_name,
-                    "side": p.side,
-                    "quantity": p.quantity,
-                    "entryPremium": p.entry_premium,
-                    "currentPremium": p.current_premium,
-                    "stopLossPrice": p.stop_loss_price,
-                    "targetPrice": p.target_price,
-                    "unrealizedPnlInr": p.unrealized_pnl_inr,
-                    "trailingSlActive": p.trailing_sl_active,
-                    "openedAt": p.opened_at.isoformat(),
-                    "source": "LOCAL_DB",
-                }
+                    "symbol": sym_r,
+                    "underlying": und_r,
+                    "exchange": str(row.get("exchange") or ("BFO" if und_r == "SENSEX" else "NFO")),
+                    "token": str(row.get("symboltoken") or ""),
+                    "buy_qty": 0,
+                    "buy_val": 0.0,
+                    "sell_qty": 0,
+                    "sell_val": 0.0,
+                    "last_time": "",
+                },
             )
+            if not bucket["token"] and row.get("symboltoken"):
+                bucket["token"] = str(row.get("symboltoken"))
+            t_str = str(row.get("filltime") or row.get("updatetime") or row.get("ordertime") or "")
+            if t_str:
+                bucket["last_time"] = t_str
+            if side_r == "BUY":
+                bucket["buy_qty"] += qty_r
+                bucket["buy_val"] += qty_r * px_r
+            else:
+                bucket["sell_qty"] += qty_r
+                bucket["sell_val"] += qty_r * px_r
+
+        for f in smartapi_fills:
+            _acc_fill(f, is_orderbook=False)
+        for ob in smartapi_orders:
+            _acc_fill(ob, is_orderbook=True)
+
+        synth_ltp_coros = []
+        synth_ltp_syms: List[str] = []
+        for sym_u, b in fills_by_sym.items():
+            net_q = b["buy_qty"] - b["sell_qty"]
+            if net_q != 0 and sym_u not in seen_open_syms and sym_u not in broker_flat_syms and live_api_key and b["token"]:
+                synth_ltp_syms.append(sym_u)
+                synth_ltp_coros.append(
+                    smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=b["exchange"],
+                        tradingsymbol=b["symbol"],
+                        symboltoken=b["token"],
+                    )
+                )
+        synth_ltps: Dict[str, float] = {}
+        if synth_ltp_coros:
+            res_ltps = await asyncio.gather(*synth_ltp_coros, return_exceptions=True)
+            for k_u, v_u in zip(synth_ltp_syms, res_ltps):
+                if isinstance(v_u, (int, float)) and float(v_u) > 0:
+                    synth_ltps[k_u] = float(v_u)
+
+        for sym_u, b in fills_by_sym.items():
+            net_q = b["buy_qty"] - b["sell_qty"]
+            buy_avg_s = round(b["buy_val"] / b["buy_qty"], 2) if b["buy_qty"] > 0 else 0.0
+            sell_avg_s = round(b["sell_val"] / b["sell_qty"], 2) if b["sell_qty"] > 0 else 0.0
+            if net_q != 0 and sym_u not in seen_open_syms and sym_u not in broker_flat_syms:
+                seen_open_syms.add(sym_u)
+                entry_s = buy_avg_s if net_q > 0 else sell_avg_s
+                ltp_s = round(synth_ltps.get(sym_u, entry_s), 2)
+                unrl_s = round(((ltp_s - entry_s) if net_q > 0 else (entry_s - ltp_s)) * abs(net_q), 2) if entry_s > 0 else 0.0
+                total_unrealized = round(total_unrealized + unrl_s, 2)
+                tracked = db_by_sym.get(sym_u)
+                serialized_positions.append(
+                    {
+                        "id": tracked.id if tracked else f"fill:{b['exchange']}:{b['symbol']}:{b['token']}",
+                        "env": cfg.active_mode,
+                        "symbol": b["symbol"],
+                        "underlying": b["underlying"],
+                        "strategyName": tracked.strategy_name if tracked else "Angel One Live",
+                        "side": "BUY" if net_q > 0 else "SELL",
+                        "quantity": abs(net_q),
+                        "entryPremium": entry_s,
+                        "currentPremium": ltp_s,
+                        "stopLossPrice": tracked.stop_loss_price if tracked else open_sl_by_sym.get(sym_u, 0.0),
+                        "targetPrice": tracked.target_price if tracked else 0.0,
+                        "unrealizedPnlInr": unrl_s,
+                        "trailingSlActive": tracked.trailing_sl_active if tracked else False,
+                        "openedAt": tracked.opened_at.isoformat() if tracked else datetime.now(timezone.utc).isoformat(),
+                        "source": "ANGELONE_SMARTAPI",
+                    }
+                )
+            elif net_q == 0 and b["buy_qty"] > 0 and b["sell_qty"] > 0 and sym_u not in closed_sym_set:
+                closed_sym_set.add(sym_u)
+                net_pnl_s = round(b["sell_val"] - b["buy_val"], 2)
+                total_realized = round(total_realized + net_pnl_s, 2)
+                broker_closed_trades.append(
+                    {
+                        "id": f"fill-closed-{sym_u}",
+                        "env": cfg.active_mode,
+                        "symbol": b["symbol"],
+                        "underlying": b["underlying"],
+                        "strategyName": "Angel One Live",
+                        "entryPrice": buy_avg_s,
+                        "exitPrice": sell_avg_s,
+                        "quantity": b["buy_qty"],
+                        "netPnlInr": net_pnl_s,
+                        "exitReason": "BROKER_EXECUTED",
+                        "closedAt": datetime.now(timezone.utc).isoformat(),
+                        "source": "ANGELONE_SMARTAPI",
+                    }
+                )
+
+    # Also expose any active local DB positions not already reported by SmartAPI
+    # (ensures freshly taken trades show immediately even if SmartAPI getPosition lags)
+    for p in db_positions:
+        sym_p_up = p.symbol.upper()
+        if sym_p_up in seen_open_syms or sym_p_up in broker_flat_syms:
+            continue
+        cur_p = p.current_premium
+        unrl_p = p.unrealized_pnl_inr
+        if broker_sync_source == "ANGELONE_SMARTAPI" and live_api_key:
+            try:
+                exch_p = "BFO" if p.underlying == "SENSEX" else "NFO"
+                matched_contract = next(
+                    (
+                        c
+                        for c in scrip_master.find_option_contracts(underlying=p.underlying)
+                        if str(c.get("symbol") or "").upper() == sym_p_up
+                    ),
+                    None,
+                )
+                tok_p = str(matched_contract["token"]) if matched_contract and matched_contract.get("token") else ""
+                if tok_p:
+                    ltp_p = await smartapi_client.fetch_ltp(
+                        api_key=live_api_key,
+                        exchange=str(matched_contract.get("exchange") or matched_contract.get("exch_seg") or exch_p),
+                        tradingsymbol=p.symbol,
+                        symboltoken=tok_p,
+                    )
+                    if ltp_p > 0 and p.entry_premium > 0:
+                        cur_p = round(ltp_p, 2)
+                        unrl_p = round(
+                            ((cur_p - p.entry_premium) if p.side in ("BUY", "LONG") else (p.entry_premium - cur_p)) * p.quantity,
+                            2,
+                        )
+            except Exception:
+                pass
+        seen_open_syms.add(sym_p_up)
+        total_unrealized = round(total_unrealized + unrl_p, 2)
+        serialized_positions.append(
+            {
+                "id": p.id,
+                "env": p.execution_env,
+                "symbol": p.symbol,
+                "underlying": p.underlying,
+                "strategyName": p.strategy_name,
+                "side": p.side,
+                "quantity": p.quantity,
+                "entryPremium": p.entry_premium,
+                "currentPremium": cur_p,
+                "stopLossPrice": p.stop_loss_price,
+                "targetPrice": p.target_price,
+                "unrealizedPnlInr": unrl_p,
+                "trailingSlActive": p.trailing_sl_active,
+                "openedAt": p.opened_at.isoformat(),
+                "source": "LOCAL_DB",
+            }
+        )
 
     if broker_sync_source == "ANGELONE_SMARTAPI":
         seen_closed_syms = {str(t["symbol"]).upper() for t in broker_closed_trades}
@@ -1222,7 +1540,22 @@ async def run_trading_day_tick(
         should_auto_execute = (not sched_cfg.require_trade_approval) if auto_approve is None else auto_approve
 
         if not ignore_market_hours and not _is_trading_window(current_ist):
-            msg = f"Outside trading hours ({current_ist.strftime('%a %H:%M IST')}). Scans Mon–Fri 09:45–15:25 IST."
+            hhmm_ist = current_ist.strftime("%H:%M")
+            premarket_note = ""
+            if mode == "LIVE" and current_ist.weekday() < 5 and "08:45" <= hhmm_ist < "09:45":
+                cred_row = (await db.execute(select(BrokerCredential).limit(1))).scalar_one_or_none()
+                last_login_utc = cred_row.session_last_login_at if cred_row else None
+                need_morning_relogin = (
+                    last_login_utc is None
+                    or last_login_utc.astimezone(IST).date() < current_ist.date()
+                    or not smartapi_client.session.connected
+                )
+                await ensure_live_smartapi_session(db, force_relogin=need_morning_relogin)
+                if smartapi_client.session.connected:
+                    premarket_note = " Pre-market auto-TOTP login active."
+                else:
+                    premarket_note = " Pre-market auto-TOTP login attempted (check credentials/proxy)."
+            msg = f"Outside trading hours ({current_ist.strftime('%a %H:%M IST')}). Scans Mon–Fri 09:45–15:25 IST.{premarket_note}"
             sched_cfg.last_tick_at = datetime.now(timezone.utc)
             sched_cfg.last_tick_summary = msg
             await db.commit()

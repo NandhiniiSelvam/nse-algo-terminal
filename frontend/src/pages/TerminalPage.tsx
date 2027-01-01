@@ -781,7 +781,9 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
                 Latest scan ({lastScanAt}):{' '}
                 <strong className="text-slate-200">
                   {latestEvaluation?.trade_valid
-                    ? `${latestEvaluation.strategy_used} (${latestEvaluation.direction === 'BUY' ? 'Long CE' : 'Short PE'}) · Entry ₹${latestEvaluation.entry_price} · SL ₹${latestEvaluation.stop_loss} · Target ₹${latestEvaluation.target}`
+                    ? latestEvaluation.optionPlan && latestEvaluation.optionPlan.entryPrice > 0
+                      ? `${latestEvaluation.strategy_used} · ${latestEvaluation.optionPlan.contractSymbol} (Qty ${latestEvaluation.optionPlan.quantity}) · Entry ₹${latestEvaluation.optionPlan.entryPrice} · SL ₹${latestEvaluation.optionPlan.stopLoss} · Target ₹${latestEvaluation.optionPlan.target}`
+                      : `${latestEvaluation.strategy_used} (${latestEvaluation.direction === 'BUY' ? 'Long CE' : 'Short PE'}) · Spot Entry ₹${latestEvaluation.entry_price} · SL ₹${latestEvaluation.stop_loss} · Target ₹${latestEvaluation.target}`
                     : 'No valid trade right now'}
                 </strong>
               </span>

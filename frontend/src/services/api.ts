@@ -277,6 +277,23 @@ export interface RealNseCandlesResponse {
   };
 }
 
+export interface AutotradeOptionPlan {
+  contractSymbol: string;
+  symbolToken: string;
+  exchange: string;
+  optionType: 'CE' | 'PE';
+  strike: number;
+  expiry: string;
+  quantity: number;
+  lots: number;
+  lotSize: number;
+  entryPrice: number;
+  stopLoss: number;
+  target: number;
+  estimatedOrderValueInr: number;
+  liveQuote: boolean;
+}
+
 export interface AutotradeResult {
   capital: number;
   required_capital?: number;
@@ -292,6 +309,7 @@ export interface AutotradeResult {
   logs: string[];
   failover_triggered: boolean;
   message?: string;
+  optionPlan?: AutotradeOptionPlan;
   angel_one_api?: Record<string, unknown>;
 }
 

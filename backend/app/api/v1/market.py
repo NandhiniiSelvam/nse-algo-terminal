@@ -252,6 +252,20 @@ async def run_autotrade_on_real_nse_data(
         s1_min_capital=s1_min,
         s2_min_capital=s2_min,
     )
+    if result.get("trade_valid") and result.get("direction") in ("BUY", "SELL"):
+        from app.workers.autotrade_scheduler import preview_live_option_plan
+
+        opt_plan = await preview_live_option_plan(
+            db,
+            symbol=symbol,
+            spot_price=float(result["entry_price"]),
+            direction=result["direction"],
+            saved_capital=cfg.saved_capital_inr,
+            risk_per_trade=float(result["risk_per_trade"]),
+        )
+        if opt_plan is not None:
+            result["optionPlan"] = opt_plan
+
     return {
         "feedSource": feed["source"],
         "realtime": feed["realtime"],

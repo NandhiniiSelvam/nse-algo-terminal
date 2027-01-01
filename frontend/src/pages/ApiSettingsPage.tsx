@@ -29,6 +29,12 @@ export const ApiSettingsPage: React.FC = () => {
   const [maxOps, setMaxOps] = useState(9);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [brokerConnected, setBrokerConnected] = useState(false);
+  const [autoLoginInfo, setAutoLoginInfo] = useState<{
+    autoTotpConfigured?: boolean;
+    clientCodeMasked?: string;
+    staticIpv4?: string;
+    lastLoginAt?: string | null;
+  } | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
 
@@ -37,8 +43,17 @@ export const ApiSettingsPage: React.FC = () => {
     backendApi
       .getBrokerStatus()
       .then((res) => {
-        const s = res as { smartApi?: { connected?: boolean } };
+        const s = res as {
+          smartApi?: { connected?: boolean };
+          autoLogin?: {
+            autoTotpConfigured?: boolean;
+            clientCodeMasked?: string;
+            staticIpv4?: string;
+            lastLoginAt?: string | null;
+          };
+        };
         setBrokerConnected(Boolean(s?.smartApi?.connected));
+        if (s?.autoLogin) setAutoLoginInfo(s.autoLogin);
       })
       .catch(() => {});
   }, []);
@@ -210,10 +225,13 @@ export const ApiSettingsPage: React.FC = () => {
             variant={brokerConnected ? 'emerald' : 'amber'}
           />
         </div>
-        {brokerConnected && (
+        {(brokerConnected || autoLoginInfo?.autoTotpConfigured) && (
           <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
-            Encrypted keys are saved permanently in the backend vault. Even after server sleep or token rollover,
-            SmartAPI reconnects automatically — no need to re-enter your API keys.
+            <strong>Auto-TOTP Morning Login Active (No Manual OTP):</strong> Encrypted keys &amp; Base32 TOTP secret
+            are saved permanently in the backend vault. Every trading morning before market open (08:45–09:45 IST) and
+            on token rollover, the backend generates your 6-digit TOTP automatically
+            {autoLoginInfo?.clientCodeMasked ? ` · ID ${autoLoginInfo.clientCodeMasked}` : ''}
+            {autoLoginInfo?.staticIpv4 ? ` · IP ${autoLoginInfo.staticIpv4}` : ''}.
           </div>
         )}
 

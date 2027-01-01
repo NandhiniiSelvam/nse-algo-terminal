@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     ANGELONE_CANDLE_RPS: int = 3
     SMARTAPI_PROXY_URL: str = ""  # Optional static-IP HTTP/SOCKS5 proxy (e.g. http://user:pass@1.2.3.4:8888)
 
+    # Optional pre-configured Angel One credentials (for Render env-based auto-TOTP morning login)
+    ANGELONE_CLIENT_CODE: str = ""
+    ANGELONE_API_KEY: str = ""
+    ANGELONE_PIN: str = ""
+    ANGELONE_TOTP_SECRET: str = ""
+    ANGELONE_STATIC_IPV4: str = ""
+
     # Default operator seed (development convenience; change password in production)
     DEFAULT_OPERATOR_EMAIL: str = "desk@apex-nse.in"
     DEFAULT_OPERATOR_PASSWORD: str = "ApexNse!2026"
