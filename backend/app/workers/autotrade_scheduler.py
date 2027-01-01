@@ -103,7 +103,7 @@ async def preview_live_option_plan(
         spot_price=spot_price,
         option_type=opt_type,
         today_date=now_ist.date(),
-        max_candidates=10,
+        max_candidates=4,
     )
     if not candidates:
         return None
@@ -2336,9 +2336,22 @@ async def execute_approved_market_signal(
             except (LookupError, ValueError, RuntimeError) as exc:
                 raise RuntimeError(str(exc)) from exc
             lotsize = int(contract["lotsize"])
-            # Manual approval intentionally allows taking 1 lot even if risk exceeds 1% or remaining daily cap
-            sl_pts = _round_tick(max(5.0, min(max(0.05, opt_ltp - 0.05), round(opt_ltp * 0.15, 2))))
-            lots = 1
+            rem_daily_budget = max(0.0, risk.daily_max_loss_inr + min(0.0, risk.realized_pnl_inr))
+            risk_1pct = round(saved_capital * 0.01, 2)
+            effective_budget = min(risk_1pct, rem_daily_budget) if rem_daily_budget > 0 else risk_1pct
+            max_sl_pts = round(effective_budget / lotsize, 2)
+            # Match 1% risk preview when affordable (>= ₹2 SL); fall back to 10% manual override only for tight budgets
+            sl_pts = (
+                round(min(max_sl_pts, max(2.0, opt_ltp * 0.15)), 2)
+                if max_sl_pts >= 2.0
+                else _round_tick(max(5.0, min(max(0.05, opt_ltp - 0.05), round(opt_ltp * 0.15, 2))))
+            )
+            cost_one_lot = round(opt_ltp * lotsize, 2)
+            lots = (
+                min(max(1, int(saved_capital // cost_one_lot)), max(1, int(effective_budget // (sl_pts * lotsize))))
+                if cost_one_lot > 0 and saved_capital >= cost_one_lot and sl_pts > 0
+                else 1
+            )
             order_qty = lots * lotsize
             order_entry = opt_ltp
             order_sl = _round_tick(max(0.05, opt_ltp - sl_pts))

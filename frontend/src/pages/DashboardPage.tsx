@@ -416,23 +416,37 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                 <div className="font-mono text-[10px] text-slate-400">
                   {signal.prediction.summary} · 1H Range ₹{signal.prediction.h1Low}–₹{signal.prediction.h1High}
                 </div>
-                {signal.prediction.recommendedPlan && signal.prediction.recommendedPlan.entryPrice > 0 && (
-                  <div className="flex flex-wrap gap-2.5 font-mono text-[11px] text-slate-200">
-                    <span
-                      className={
-                        signal.prediction.optionType === 'CE' ? 'text-emerald-300' : 'text-rose-300'
-                      }
-                    >
-                      {signal.prediction.recommendedPlan.contractSymbol} ({signal.prediction.recommendedPlan.lots} lot ·{' '}
-                      {signal.prediction.recommendedPlan.quantity} qty)
-                    </span>
-                    <span>Entry: ₹{signal.prediction.recommendedPlan.entryPrice}</span>
-                    <span className="text-rose-300">SL: ₹{signal.prediction.recommendedPlan.stopLoss}</span>
-                    <span className="text-emerald-300">
-                      Target: ₹{signal.prediction.recommendedPlan.target}
-                    </span>
-                  </div>
-                )}
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {[
+                    { key: 'CE', label: 'CALL (CE)', plan: signal.prediction.cePlan, isRec: signal.prediction.optionType === 'CE' },
+                    { key: 'PE', label: 'PUT (PE)', plan: signal.prediction.pePlan, isRec: signal.prediction.optionType === 'PE' },
+                  ].map((side) =>
+                    side.plan && side.plan.entryPrice > 0 ? (
+                      <div
+                        key={side.key}
+                        className={`rounded-md border px-2 py-1.5 font-mono text-[10px] ${
+                          side.isRec
+                            ? side.key === 'CE'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                              : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                            : 'border-slate-800 bg-[#090d16] text-slate-400'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-semibold">
+                          <span>
+                            {side.plan.contractSymbol} ({side.plan.quantity} qty)
+                          </span>
+                          {side.isRec && <span className="text-[9px] uppercase">Strategy Pick</span>}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap gap-2">
+                          <span>Entry: ₹{side.plan.entryPrice}</span>
+                          <span>SL: ₹{side.plan.stopLoss}</span>
+                          <span>Target: ₹{side.plan.target}</span>
+                        </div>
+                      </div>
+                    ) : null
+                  )}
+                </div>
                 {isBackendConfigured() && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
@@ -492,6 +506,28 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                       className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
                     >
                       Take {signal.prediction.optionType === 'CE' ? 'PE (Put)' : 'CE (Call)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={approvingSignal}
+                      onClick={async () => {
+                        setApprovingSignal(true);
+                        setSignalNotice(null);
+                        try {
+                          const und = symbol === 'NIFTY 50' ? 'NIFTY' : 'SENSEX';
+                          const res = await backendApi.armNextTradeOnSetup(und);
+                          setSignalNotice({ ok: true, msg: res.message });
+                          onSignalApproved?.(res.message, true);
+                        } catch (err) {
+                          const errMsg = err instanceof Error ? err.message : 'Unable to arm strategy watcher.';
+                          setSignalNotice({ ok: false, msg: errMsg });
+                        } finally {
+                          setApprovingSignal(false);
+                        }
+                      }}
+                      className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+                    >
+                      Wait &amp; Auto-Enter Setup
                     </button>
                   </div>
                 )}
