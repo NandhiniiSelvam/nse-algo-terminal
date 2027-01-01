@@ -90,17 +90,18 @@ class ScripMasterService:
                 return 0
         return 0
 
-    def resolve_atm_option_contract(
+    def resolve_option_candidates(
         self,
         *,
         underlying: str,
         spot_price: float,
         option_type: Literal["CE", "PE"],
         today_date: Optional[date] = None,
-    ) -> Optional[Dict[str, Any]]:
+        max_candidates: int = 6,
+    ) -> List[Dict[str, Any]]:
         """
-        Resolves nearest upcoming weekly/monthly ATM CE or PE contract from Angel One OpenAPIScripMaster.json.
-        Supports NIFTY (NFO, default lot 75) and SENSEX (BFO, default lot 20).
+        Resolves nearest-expiry CE/PE contracts ordered from closest ATM outward toward OTM strikes
+        so smaller capital accounts (e.g. ₹10,000) can fall back to the closest affordable 1-lot option.
         """
         norm_underlying = "NIFTY" if underlying.upper().startswith("NIFTY") else "SENSEX"
         target_seg = "BFO" if norm_underlying == "SENSEX" else "NFO"
@@ -130,28 +131,57 @@ class ScripMasterService:
             candidates.append((exp_dt, abs(strike - spot_price), {**r, "_strike_num": strike, "_exp_dt": exp_dt}))
 
         if not candidates:
-            return None
+            return []
 
         nearest_expiry = min(c[0] for c in candidates)
         same_expiry = [c for c in candidates if c[0] == nearest_expiry]
         same_expiry.sort(key=lambda item: item[1])
-        chosen = same_expiry[0][2]
 
-        try:
-            lotsize = max(1, int(float(chosen.get("lotsize") or default_lot)))
-        except (TypeError, ValueError):
-            lotsize = default_lot
+        atm_entry = same_expiry[0]
+        otm_entries = [
+            c for c in same_expiry[1:]
+            if (option_type == "CE" and float(c[2]["_strike_num"]) >= spot_price)
+            or (option_type == "PE" and float(c[2]["_strike_num"]) <= spot_price)
+        ]
+        ordered = [atm_entry, *otm_entries, *[c for c in same_expiry[1:] if c not in otm_entries]][:max_candidates]
 
-        return {
-            "symbol": str(chosen["symbol"]),
-            "token": str(chosen["token"]),
-            "exchange": target_seg,
-            "underlying": norm_underlying,
-            "optionType": option_type,
-            "strike": float(chosen["_strike_num"]),
-            "expiry": str(chosen.get("expiry", "")),
-            "lotsize": lotsize,
-        }
+        out: List[Dict[str, Any]] = []
+        for _, _, chosen in ordered:
+            try:
+                lotsize = max(1, int(float(chosen.get("lotsize") or default_lot)))
+            except (TypeError, ValueError):
+                lotsize = default_lot
+            out.append(
+                {
+                    "symbol": str(chosen["symbol"]),
+                    "token": str(chosen["token"]),
+                    "exchange": target_seg,
+                    "underlying": norm_underlying,
+                    "optionType": option_type,
+                    "strike": float(chosen["_strike_num"]),
+                    "expiry": str(chosen.get("expiry", "")),
+                    "lotsize": lotsize,
+                }
+            )
+        return out
+
+    def resolve_atm_option_contract(
+        self,
+        *,
+        underlying: str,
+        spot_price: float,
+        option_type: Literal["CE", "PE"],
+        today_date: Optional[date] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolves nearest upcoming weekly/monthly ATM CE or PE contract from Angel One OpenAPIScripMaster."""
+        matches = self.resolve_option_candidates(
+            underlying=underlying,
+            spot_price=spot_price,
+            option_type=option_type,
+            today_date=today_date,
+            max_candidates=1,
+        )
+        return matches[0] if matches else None
 
     def get_by_symbol(self, symbol: str) -> Optional[Dict[str, Any]]:
         sym = symbol.upper()

@@ -236,7 +236,7 @@ async def run_autotrade_on_real_nse_data(
             high=c["high"],
             low=c["low"],
             close=c["close"],
-            volume=max(c["volume"], 1),
+            volume=max(c["volume"], 0),
         )
         for c in today_bars
     ]

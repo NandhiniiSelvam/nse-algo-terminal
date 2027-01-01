@@ -142,12 +142,12 @@ def _evaluate_vwap_pullback(
     vols = [c.volume for c in candles]
     vol_window = vols[-21:-1] if len(vols) > 20 else vols[:-1]
     avg_vol_20 = sum(vol_window) / max(1, len(vol_window))
-    if avg_vol_20 > 0:
+    if avg_vol_20 > 1.0:
         if latest.volume <= avg_vol_20:
             logs.append(f"[VWAP Volume] Volume {latest.volume:,.0f} <= 20-period avg {avg_vol_20:,.0f} -> FAILOVER.")
             return {"valid": False, "logs": logs}
     else:
-        logs.append("[VWAP Volume] Index spot feed reports 0 volume; confirming pullback via price close & VWAP trend.")
+        logs.append("[VWAP Volume] Index spot feed reports no tick volume; confirming pullback via price close & VWAP trend.")
 
     vwap_series = compute_vwap_series(candles)
     vwap_now = vwap_series[-1]
@@ -177,12 +177,16 @@ def _evaluate_vwap_pullback(
         logs.append("[VWAP Risk] Invalid SL distance <= 0 -> FAILOVER.")
         return {"valid": False, "logs": logs}
 
-    if sl_distance > risk_per_trade:
-        logs.append(f"[VWAP Risk] SL distance {sl_distance} exceeds 1% risk_per_trade ₹{risk_per_trade} -> FAILOVER.")
+    spot_sl_cap = max(risk_per_trade, round(entry_price * 0.005, 2)) if symbol.upper().strip() in ALLOWED_MARKETS else risk_per_trade
+    if sl_distance > spot_sl_cap:
+        logs.append(f"[VWAP Risk] SL distance {sl_distance} exceeds limit ₹{spot_sl_cap} -> FAILOVER.")
         return {"valid": False, "logs": logs}
 
     quantity = int(math.floor(risk_per_trade / sl_distance))
-    # Cap by saved capital (using 1% margin/exposure per index unit or 1 lot minimum when risk allows)
+    if quantity <= 0 and symbol.upper().strip() in ALLOWED_MARKETS:
+        # Index signals execute via option contracts sized in the live scheduler; keep min 1 preview qty
+        quantity = 1
+    # Cap by saved capital
     max_affordable = max(1, int(math.floor(saved_capital / max(entry_price * 0.1, 1.0))))
     quantity = min(quantity, max_affordable)
     if quantity <= 0:

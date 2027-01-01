@@ -66,6 +66,52 @@ def _sl_limit_price(trigger_price: float) -> float:
     return _round_tick(max(0.05, trig - buffer))
 
 
+async def _resolve_affordable_live_contract(
+    *,
+    underlying: str,
+    spot_price: float,
+    option_type: Literal["CE", "PE"],
+    today_date: Any,
+    live_api_key: str,
+    saved_capital: float,
+) -> tuple[Dict[str, Any], float]:
+    """Resolves ATM first, falling back outward toward closest OTM strike whose 1-lot cost <= saved_capital."""
+    candidates = scrip_master.resolve_option_candidates(
+        underlying=underlying,
+        spot_price=spot_price,
+        option_type=option_type,
+        today_date=today_date,
+        max_candidates=6,
+    )
+    if not candidates:
+        raise LookupError(
+            f"No upcoming {option_type} option contract found in OpenAPIScripMaster for {underlying} near ₹{spot_price}."
+        )
+
+    last_cost_msg = ""
+    last_ltp_exc: Optional[Exception] = None
+    for cand in candidates:
+        try:
+            opt_ltp = await smartapi_client.fetch_ltp(
+                api_key=live_api_key,
+                exchange=cand["exchange"],
+                tradingsymbol=cand["symbol"],
+                symboltoken=cand["token"],
+            )
+        except Exception as exc:
+            last_ltp_exc = exc
+            continue
+        lotsize = int(cand["lotsize"])
+        cost_one_lot = round(opt_ltp * lotsize, 2)
+        if opt_ltp > 0 and cost_one_lot <= saved_capital:
+            return cand, opt_ltp
+        last_cost_msg = f"1 lot of {cand['symbol']} costs ₹{cost_one_lot:,.2f} (> saved capital ₹{saved_capital:,.2f})."
+
+    if last_cost_msg:
+        raise ValueError(last_cost_msg)
+    raise RuntimeError(f"Failed to fetch live option LTP for {candidates[0]['symbol']}: {last_ltp_exc}")
+
+
 async def get_or_create_scheduler_config(db: AsyncSession, email: Optional[str] = None) -> AutotradeSchedulerConfig:
     op_email = email or get_settings().DEFAULT_OPERATOR_EMAIL
     res = await db.execute(select(AutotradeSchedulerConfig).where(AutotradeSchedulerConfig.user_email == op_email))
@@ -1248,7 +1294,7 @@ async def run_trading_day_tick(
                     high=float(c["high"]),
                     low=float(c["low"]),
                     close=float(c["close"]),
-                    volume=max(float(c.get("volume", 0)), 1.0),
+                    volume=max(float(c.get("volume", 0)), 0.0),
                 )
                 for c in today_raw
             ]
@@ -1480,50 +1526,31 @@ async def run_trading_day_tick(
                         continue
 
                 opt_type: Literal["CE", "PE"] = "CE" if result["direction"] == "BUY" else "PE"
-                contract = scrip_master.resolve_atm_option_contract(
-                    underlying=symbol,
-                    spot_price=latest_close,
-                    option_type=opt_type,
-                    today_date=current_ist.date(),
-                )
-                if contract is None:
-                    db.add(
-                        AuditLog(
-                            actor="AUTOTRADE_SCHEDULER",
-                            action="LIVE_OPTION_CONTRACT_NOT_FOUND",
-                            detail=f"No upcoming {opt_type} option contract found in OpenAPIScripMaster for {symbol} near ₹{latest_close}.",
-                            severity="WARN",
-                        )
+                try:
+                    contract, opt_ltp = await _resolve_affordable_live_contract(
+                        underlying=symbol,
+                        spot_price=latest_close,
+                        option_type=opt_type,
+                        today_date=current_ist.date(),
+                        live_api_key=live_api_key,
+                        saved_capital=saved_capital,
                     )
+                except LookupError as exc:
+                    db.add(AuditLog(actor="AUTOTRADE_SCHEDULER", action="LIVE_OPTION_CONTRACT_NOT_FOUND", detail=str(exc), severity="WARN"))
                     market_outcomes[symbol] = {"status": "OPTION_CONTRACT_NOT_FOUND", "optionType": opt_type}
                     continue
-
-                try:
-                    opt_ltp = await smartapi_client.fetch_ltp(
-                        api_key=live_api_key,
-                        exchange=contract["exchange"],
-                        tradingsymbol=contract["symbol"],
-                        symboltoken=contract["token"],
-                    )
+                except ValueError as exc:
+                    msg = str(exc)
+                    db.add(AuditLog(actor="AUTOTRADE_SCHEDULER", action="LIVE_INSUFFICIENT_CAPITAL_FOR_LOT", detail=msg, severity="WARN"))
+                    market_outcomes[symbol] = {"status": "INSUFFICIENT_CAPITAL_FOR_1_LOT", "detail": msg}
+                    continue
                 except Exception as exc:
-                    db.add(
-                        AuditLog(
-                            actor="AUTOTRADE_SCHEDULER",
-                            action="LIVE_OPTION_LTP_FAILED",
-                            detail=f"Failed to fetch live LTP for {contract['symbol']}: {exc}",
-                            severity="ERROR",
-                        )
-                    )
+                    db.add(AuditLog(actor="AUTOTRADE_SCHEDULER", action="LIVE_OPTION_LTP_FAILED", detail=str(exc), severity="ERROR"))
                     market_outcomes[symbol] = {"status": "LIVE_OPTION_LTP_ERROR", "detail": str(exc)}
                     continue
 
                 lotsize = int(contract["lotsize"])
                 cost_one_lot = round(opt_ltp * lotsize, 2)
-                if opt_ltp <= 0 or cost_one_lot > saved_capital:
-                    msg = f"1 lot of {contract['symbol']} costs ₹{cost_one_lot:,.2f} (> saved capital ₹{saved_capital:,.2f})."
-                    db.add(AuditLog(actor="AUTOTRADE_SCHEDULER", action="LIVE_INSUFFICIENT_CAPITAL_FOR_LOT", detail=msg, severity="WARN"))
-                    market_outcomes[symbol] = {"status": "INSUFFICIENT_CAPITAL_FOR_1_LOT", "detail": msg}
-                    continue
 
                 rem_daily_budget = max(0.0, risk.daily_max_loss_inr + min(0.0, risk.realized_pnl_inr))
                 effective_risk_budget = min(result["risk_per_trade"], rem_daily_budget)
@@ -1668,7 +1695,14 @@ async def run_trading_day_tick(
                     ps.resolved_at = datetime.now(timezone.utc)
             market_outcomes[symbol] = outcome
 
-        summary = f"[{mode}] Tick @ {hhmm_ist} IST: opened={opened_count}, closed={closed_count}"
+        per_mkt = " | ".join(
+            f"{('NIFTY' if k == 'NIFTY 50' else k)}: {v.get('status', 'UNKNOWN')}"
+            for k, v in market_outcomes.items()
+            if isinstance(v, dict)
+        )
+        summary = f"[{mode}] Tick @ {hhmm_ist} IST: opened={opened_count}, closed={closed_count}" + (
+            f" ({per_mkt})" if per_mkt else ""
+        )
         sched_cfg.last_tick_at = datetime.now(timezone.utc)
         sched_cfg.last_tick_summary = summary
         await db.commit()
@@ -1831,7 +1865,7 @@ async def execute_approved_market_signal(
                 high=float(c["high"]),
                 low=float(c["low"]),
                 close=float(c["close"]),
-                volume=max(float(c.get("volume", 0)), 1.0),
+                volume=max(float(c.get("volume", 0)), 0.0),
             )
             for c in today_raw
         ]
@@ -1872,25 +1906,19 @@ async def execute_approved_market_signal(
             if scrip_master.load_from_cache_if_empty() == 0:
                 await scrip_master.refresh_from_angelone()
             opt_type: Literal["CE", "PE"] = "CE" if result["direction"] == "BUY" else "PE"
-            contract = scrip_master.resolve_atm_option_contract(
-                underlying=symbol,
-                spot_price=latest_close,
-                option_type=opt_type,
-                today_date=current_ist.date(),
-            )
-            if contract is None:
-                raise RuntimeError(f"No upcoming {opt_type} option contract found for {symbol}.")
-            opt_ltp = await smartapi_client.fetch_ltp(
-                api_key=live_api_key,
-                exchange=contract["exchange"],
-                tradingsymbol=contract["symbol"],
-                symboltoken=contract["token"],
-            )
+            try:
+                contract, opt_ltp = await _resolve_affordable_live_contract(
+                    underlying=symbol,
+                    spot_price=latest_close,
+                    option_type=opt_type,
+                    today_date=current_ist.date(),
+                    live_api_key=live_api_key,
+                    saved_capital=saved_capital,
+                )
+            except (LookupError, ValueError, RuntimeError) as exc:
+                raise RuntimeError(str(exc)) from exc
             lotsize = int(contract["lotsize"])
-            cost_one_lot = round(opt_ltp * lotsize, 2)
-            if opt_ltp <= 0 or cost_one_lot > saved_capital:
-                raise RuntimeError(f"1 lot of {contract['symbol']} costs ₹{cost_one_lot:,.2f} (> capital ₹{saved_capital:,.2f}).")
-            # Manual approval intentionally allows taking 1 lot even if risk exceeds 2% or remaining daily cap
+            # Manual approval intentionally allows taking 1 lot even if risk exceeds 1% or remaining daily cap
             sl_pts = _round_tick(max(5.0, min(max(0.05, opt_ltp - 0.05), round(opt_ltp * 0.15, 2))))
             lots = 1
             order_qty = lots * lotsize

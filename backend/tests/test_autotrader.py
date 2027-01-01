@@ -1209,3 +1209,120 @@ def test_generate_totp_handles_otpauth_uri_and_rejects_6digit_code():
 
     with pytest.raises(ValueError, match="not the 6-digit OTP"):
         generate_totp("123456")
+
+
+@pytest.mark.asyncio
+async def test_spot_zero_volume_vwap_and_otm_fallback_within_10k(monkeypatch, tmp_path):
+    """
+    Verifies two fixes for ₹10,000 LIVE accounts:
+    1. Index candles with volume=0 (real NSE/BSE spot feed) trigger VWAP Pullback instead of failing volume<=1 check.
+    2. When exact ATM option 1-lot exceeds ₹10,000, scheduler automatically steps outward to nearest affordable OTM strike.
+    """
+    from datetime import datetime
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.broker.scrip_master import scrip_master
+    from app.broker.smartapi_client import smartapi_client
+    from app.core.security import encrypt_secret
+    from app.db.models import Base, BrokerCredential, User, UserCapitalConfig
+    from app.workers.autotrade_scheduler import IST, get_or_create_scheduler_config, run_trading_day_tick
+
+    scrip_master.load_records(
+        [
+            {
+                "exch_seg": "BFO",
+                "name": "SENSEX",
+                "instrumenttype": "OPTIDX",
+                "symbol": "SENSEX07JAN2784000CE",
+                "token": "71001",
+                "strike": "84000.0",
+                "expiry": "07JAN2027",
+                "lotsize": "20",
+            },
+            {
+                "exch_seg": "BFO",
+                "name": "SENSEX",
+                "instrumenttype": "OPTIDX",
+                "symbol": "SENSEX07JAN2784400CE",
+                "token": "71002",
+                "strike": "84400.0",
+                "expiry": "07JAN2027",
+                "lotsize": "20",
+            },
+        ],
+        source="TEST_OTM",
+    )
+    smartapi_client.session.connected = True
+    smartapi_client.session.jwt_token = "mock-jwt-otm"
+
+    async def mock_fetch_ltp(api_key: str, exchange: str, tradingsymbol: str, symboltoken: str) -> float:
+        # ATM 84000CE = ₹650 (₹13,000 > ₹10k); OTM 84400CE = ₹320 (₹6,400 <= ₹10k)
+        return 650.0 if "84000" in tradingsymbol else 320.0
+
+    placed_orders = []
+
+    async def mock_place_order(api_key: str, payload: dict):
+        placed_orders.append(payload)
+        return {"status": True, "data": {"orderid": f"OTM-{len(placed_orders)}"}}
+
+    async def mock_order_book(api_key: str):
+        return [{"orderid": "OTM-1", "status": "complete", "averageprice": "320.0", "text": ""}]
+
+    monkeypatch.setattr(smartapi_client, "fetch_ltp", mock_fetch_ltp)
+    monkeypatch.setattr(smartapi_client, "place_order", mock_place_order)
+    monkeypatch.setattr(smartapi_client, "fetch_order_book", mock_order_book)
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'spot_otm_10k.db'}"
+    engine = create_async_engine(db_url, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    morning = datetime(2027, 1, 1, 10, 45, tzinfo=IST)
+    zero_vol_vwap_bars = [
+        {"timestamp": "2027-01-01 09:15", "open": 83900, "high": 83980, "low": 83850, "close": 83950, "volume": 0},
+        {"timestamp": "2027-01-01 09:30", "open": 83950, "high": 84050, "low": 83920, "close": 84020, "volume": 0},
+        {"timestamp": "2027-01-01 09:45", "open": 84020, "high": 84120, "low": 84000, "close": 84090, "volume": 0},
+        {"timestamp": "2027-01-01 10:15", "open": 84090, "high": 84140, "low": 83960, "close": 84010, "volume": 0},
+        {"timestamp": "2027-01-01 10:45", "open": 84010, "high": 84100, "low": 83970, "close": 84060, "volume": 0},
+    ]
+
+    try:
+        async with factory() as db:
+            cfg = await get_or_create_scheduler_config(db)
+            cfg.active_mode = "LIVE"
+            cfg.require_trade_approval = False
+            u = User(email="desk@apex-nse.in", password_hash="x", role="operator", is_active=True)
+            db.add(u)
+            await db.flush()
+            db.add(
+                BrokerCredential(
+                    user_id=u.id,
+                    client_code_enc=encrypt_secret("A12345"),
+                    api_key_enc=encrypt_secret("test-api-key"),
+                    pin_enc=encrypt_secret("1234"),
+                    totp_secret_enc=encrypt_secret("JBSWY3DPEHPK3PXP"),
+                    static_ipv4="16.4.206.20",
+                )
+            )
+            db.add(UserCapitalConfig(user_email="desk@apex-nse.in", saved_capital_inr=10000.0))
+            await db.commit()
+
+            tick_res = await run_trading_day_tick(
+                db,
+                override_mode="LIVE",
+                now_ist=morning,
+                candles_by_symbol={"NIFTY 50": [], "SENSEX": zero_vol_vwap_bars},
+                ignore_market_hours=True,
+            )
+            assert tick_res["openedCount"] == 1
+            assert tick_res["markets"]["SENSEX"]["status"] == "OPENED"
+            assert tick_res["markets"]["SENSEX"]["contract"] == "SENSEX07JAN2784400CE"
+            assert tick_res["markets"]["SENSEX"]["stopLoss"] == 315.0  # ₹5/pt SL (1% = ₹100 on 20 qty)
+            assert tick_res["markets"]["SENSEX"]["target"] == 335.0    # ₹15/pt Target (1:3 RR = +₹300)
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None
+        scrip_master.load_records([], source="UNLOADED")
+        await engine.dispose()

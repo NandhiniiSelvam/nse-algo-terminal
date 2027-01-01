@@ -122,7 +122,7 @@ export function runClientAutotradeEngine(params: {
   const avgVol = prevVols.reduce((a, c) => a + c.volume, 0) / Math.max(1, prevVols.length);
 
   if (!s1FailReason) {
-    if (avgVol > 0 && latest.volume <= avgVol) {
+    if (avgVol > 1 && latest.volume <= avgVol) {
       s1FailReason = `Volume ${latest.volume} <= 20-period avg ${Math.round(avgVol)}.`;
     } else {
       const prevC = candles[Math.max(0, candles.length - 2)];
@@ -133,10 +133,12 @@ export function runClientAutotradeEngine(params: {
         const direction = buyPullback ? 'BUY' : 'SELL';
         const sl = Number((direction === 'BUY' ? Math.min(vwapNow, latest.low) * 0.9995 : Math.max(vwapNow, latest.high) * 1.0005).toFixed(2));
         const slDist = Number(Math.abs(latest.close - sl).toFixed(2));
-        if (slDist <= 0 || slDist > riskPerTrade) {
-          s1FailReason = `SL distance ₹${slDist} invalid or > risk_per_trade ₹${riskPerTrade}.`;
+        const spotSlCap = Math.max(riskPerTrade, Number((latest.close * 0.005).toFixed(2)));
+        if (slDist <= 0 || slDist > spotSlCap) {
+          s1FailReason = `SL distance ₹${slDist} invalid or > ₹${spotSlCap}.`;
         } else {
-          const qty = Math.min(Math.floor(riskPerTrade / slDist), Math.max(1, Math.floor(savedCapital / (latest.close * 0.1))));
+          let qty = Math.min(Math.floor(riskPerTrade / slDist), Math.max(1, Math.floor(savedCapital / (latest.close * 0.1))));
+          if (qty <= 0) qty = 1;
           if (qty <= 0) {
             s1FailReason = 'Calculated quantity is 0 for current saved capital.';
           } else {
