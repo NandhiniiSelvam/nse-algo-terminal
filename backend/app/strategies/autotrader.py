@@ -309,62 +309,6 @@ def _evaluate_one_hour_breakout(
     }
 
 
-def compute_strategy_prediction(candles: List[IntradayCandle]) -> Optional[Dict[str, Any]]:
-    """Computes live CE/PE directional prediction from VWAP, EMA5/EMA12, RSI14, and 1H breakout levels."""
-    if not candles:
-        return None
-    closes = [c.close for c in candles]
-    latest = candles[-1]
-    vwap = compute_vwap_series(candles)[-1]
-    ema5 = compute_ema(closes, 5)[-1]
-    ema12 = compute_ema(closes, 12)[-1]
-    rsi14 = compute_rsi_14(closes, 14)
-
-    first_hour = [c for c in candles if "09:15" <= _hhmm(c.timestamp) < "10:15"]
-    if first_hour:
-        h1_high = max(c.high for c in first_hour)
-        h1_low = min(c.low for c in first_hour)
-    else:
-        h1_high = max(c.high for c in candles)
-        h1_low = min(c.low for c in candles)
-
-    score = 0
-    score += 1 if latest.close >= vwap else -1
-    if ema5 > ema12:
-        score += 1
-    elif ema5 < ema12:
-        score -= 1
-    if rsi14 > 50.0:
-        score += 1
-    elif rsi14 < 50.0:
-        score -= 1
-
-    direction: Literal["BUY", "SELL"] = "BUY" if (score > 0 or (score == 0 and latest.close >= vwap)) else "SELL"
-    opt_type: Literal["CE", "PE"] = "CE" if direction == "BUY" else "PE"
-    abs_score = abs(score)
-    confidence = "HIGH" if abs_score >= 3 else ("MODERATE" if abs_score >= 1 else "LOW")
-    bias_label = "BULLISH (CE)" if opt_type == "CE" else "BEARISH (PE)"
-    summary = (
-        f"{bias_label} · EMA5 {ema5:.1f} {'>' if ema5 >= ema12 else '<'} EMA12 {ema12:.1f} · "
-        f"RSI {rsi14:.1f} · VWAP ₹{vwap:,.1f}"
-    )
-    return {
-        "direction": direction,
-        "optionType": opt_type,
-        "biasLabel": bias_label,
-        "confidence": confidence,
-        "score": score,
-        "spotPrice": round(latest.close, 2),
-        "vwap": round(vwap, 2),
-        "ema5": round(ema5, 2),
-        "ema12": round(ema12, 2),
-        "rsi14": round(rsi14, 2),
-        "h1High": round(h1_high, 2),
-        "h1Low": round(h1_low, 2),
-        "summary": summary,
-    }
-
-
 def run_autotrade_engine(
     *,
     symbol: str = "NIFTY 50",
@@ -406,7 +350,6 @@ def run_autotrade_engine(
         }
 
     all_logs: List[str] = [f"Market: {symbol} ({exchange}) | Retrieved saved capital from database: ₹{saved_capital:,.2f}."]
-    prediction = compute_strategy_prediction(candles)
 
     # Step 1: Try Strategy 1 (VWAP Pullback)
     s1 = _evaluate_vwap_pullback(
@@ -449,7 +392,6 @@ def run_autotrade_engine(
             "trade_valid": True,
             "failover_triggered": False,
             "message": "Strategy 1 (VWAP Pullback) trade confirmed.",
-            "prediction": prediction,
             "logs": all_logs,
             "angel_one_api": api_status,
         }
@@ -493,7 +435,6 @@ def run_autotrade_engine(
             "trade_valid": True,
             "failover_triggered": True,
             "message": "Strategy 2 (1-Hour Breakout) failover trade confirmed.",
-            "prediction": prediction,
             "logs": all_logs,
             "angel_one_api": api_status,
         }
@@ -521,7 +462,6 @@ def run_autotrade_engine(
         "trade_valid": False,
         "failover_triggered": True,
         "message": msg,
-        "prediction": prediction,
         "logs": all_logs,
         "angel_one_api": {"action": "NONE", "status": "IDLE", "detail": f"No order placed ({msg})."},
     }

@@ -2201,13 +2201,12 @@ async def execute_approved_market_signal(
     *,
     symbol: Literal["NIFTY 50", "SENSEX"],
     timeframe: Literal["1m", "5m", "15m", "1h"] = "5m",
-    direction_override: Optional[Literal["BUY", "SELL"]] = None,
     now_ist: Optional[datetime] = None,
     candles_override: Optional[List[Dict[str, Any]]] = None,
     ignore_market_hours: bool = False,
 ) -> Dict[str, Any]:
     """
-    Executes a user-approved ready setup OR explicit Dashboard Prediction (CE/PE) trade
+    Executes a user-approved ready setup (e.g. '1-Hour Breakout Ready' or 'VWAP Pullback Ready')
     directly on Angel One with strict Target OR Stop-Loss exit enforcement.
     """
     async with _tick_lock:
@@ -2291,19 +2290,11 @@ async def execute_approved_market_signal(
             s1_min_capital=s1_min_cap,
             s2_min_capital=s2_min_cap,
         )
-        if not result["trade_valid"] and direction_override is None:
+        if not result["trade_valid"]:
             raise RuntimeError(result.get("message") or f"No valid setup on {symbol} right now.")
 
-        exec_direction: Literal["BUY", "SELL"] = (
-            direction_override
-            if direction_override in ("BUY", "SELL")
-            else result["direction"]
-        )
-        exec_strategy_name = (
-            result["strategy_used"]
-            if result["trade_valid"] and direction_override is None
-            else f"Strategy Prediction ({'CE' if exec_direction == 'BUY' else 'PE'})"
-        )
+        exec_direction: Literal["BUY", "SELL"] = result["direction"]
+        exec_strategy_name = result["strategy_used"]
 
         bar_ts = intraday_objs[-1].timestamp
         dup_hash = hashlib.sha256(
@@ -2311,12 +2302,12 @@ async def execute_approved_market_signal(
         ).hexdigest()[:24]
 
         contract_obj: Optional[Dict[str, Any]] = None
-        order_qty = max(1, int(result.get("quantity") or 1))
-        order_entry = float(result.get("entry_price") or latest_close)
-        order_sl = float(result.get("stop_loss") or (order_entry - 15.0 if exec_direction == "BUY" else order_entry + 15.0))
-        order_target = float(result.get("target") or (order_entry + 45.0 if exec_direction == "BUY" else max(0.05, order_entry - 45.0)))
+        order_qty = result["quantity"]
+        order_entry = result["entry_price"]
+        order_sl = result["stop_loss"]
+        order_target = result["target"]
         order_lots = 1
-        order_planned_risk = float(result.get("risk_per_trade") or round(saved_capital * 0.01, 2))
+        order_planned_risk = result["risk_per_trade"]
         sl_pts = round(max(2.0, abs(order_entry - order_sl)), 2)
         rr = 3.0
 

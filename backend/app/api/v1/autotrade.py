@@ -311,7 +311,6 @@ class ArmNextTradeRequest(BaseModel):
 class ApproveMarketSignalRequest(BaseModel):
     symbol: Literal["NIFTY 50", "SENSEX"]
     timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
-    direction_override: Optional[Literal["BUY", "SELL"]] = None
 
 
 @router.get("/scheduler/status")
@@ -390,7 +389,6 @@ async def approve_signal_endpoint(
             db,
             symbol=body.symbol,
             timeframe=body.timeframe,
-            direction_override=body.direction_override,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
