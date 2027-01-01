@@ -291,6 +291,7 @@ export interface AutotradeOptionPlan {
   stopLoss: number;
   target: number;
   estimatedOrderValueInr: number;
+  exceedsCapital?: boolean;
   liveQuote: boolean;
 }
 

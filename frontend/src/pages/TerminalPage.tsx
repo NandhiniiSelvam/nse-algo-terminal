@@ -302,6 +302,17 @@ export const TerminalPage: React.FC<{ fixedMarket?: 'NIFTY' | 'SENSEX' }> = ({ f
     rawCandles: SimCandle[]
   ) => {
     const indexSymbol: 'NIFTY 50' | 'SENSEX' = targetMarket === 'NIFTY' ? 'NIFTY 50' : 'SENSEX';
+    if (isBackendConfigured()) {
+      try {
+        const effInterval: '5m' | '15m' = _tf === '15m' ? '15m' : '5m';
+        const res = await backendApi.runAutotradeOnRealNse(indexSymbol, effInterval, 'LIVE');
+        setLatestEvaluation(res.autotradeResult);
+        setLastScanAt(new Date().toLocaleTimeString('en-IN', { hour12: false }) + ' IST');
+        return;
+      } catch {
+        // fallback to local candle evaluation if /autotrade-live temporarily unreachable
+      }
+    }
     if (rawCandles.length > 0) {
       setLatestEvaluation(
         runClientAutotradeEngine({

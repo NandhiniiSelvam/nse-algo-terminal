@@ -122,15 +122,17 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
   const [approvingSignal, setApprovingSignal] = useState(false);
   const [signalNotice, setSignalNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [signal, setSignal] = useState<AutotradeResult | null>(() =>
-    runClientAutotradeEngine({
-      symbol,
-      savedCapital: savedCapitalInr,
-      candles: SAMPLE_VWAP_SCAN,
-      dailyTurnoverCr: 1840,
-      majorNewsEvent: false,
-      mode: 'LIVE',
-      minRequiredCapital: requiredCapitalInr,
-    })
+    isBackendConfigured() || symbol === 'SENSEX'
+      ? null
+      : runClientAutotradeEngine({
+          symbol,
+          savedCapital: savedCapitalInr,
+          candles: SAMPLE_VWAP_SCAN,
+          dailyTurnoverCr: 1840,
+          majorNewsEvent: false,
+          mode: 'LIVE',
+          minRequiredCapital: requiredCapitalInr,
+        })
   );
 
   const loadMarket = async (intervalVal = tf) => {
@@ -151,27 +153,6 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
         changePct: data.changePct,
         source: data.source,
       });
-      if (data.candles.length > 0) {
-        const simBars: SimCandle[] = data.candles.map((c) => ({
-          timestamp: c.timestamp,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-          volume: c.volume,
-        }));
-        setSignal(
-          runClientAutotradeEngine({
-            symbol,
-            savedCapital: savedCapitalInr,
-            candles: simBars,
-            dailyTurnoverCr: 1840,
-            majorNewsEvent: false,
-            mode: 'LIVE',
-            minRequiredCapital: requiredCapitalInr,
-          })
-        );
-      }
     } catch {
       setFeedLabel('Sample Data (Offline)');
       setCandles((prev) => (prev.length > 0 ? prev : DEMO_NIFTY_CANDLES));
@@ -340,6 +321,13 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
                 <div className="font-mono text-[10px] text-slate-500">
                   Index Spot {signal.direction === 'BUY' ? 'LONG' : 'SHORT'}: ₹{signal.entry_price} · SL ₹{signal.stop_loss} · Target ₹{signal.target}
                 </div>
+                {signal.optionPlan.exceedsCapital && (
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+                    1 lot costs ₹{signal.optionPlan.estimatedOrderValueInr.toLocaleString('en-IN')} (&gt; ₹
+                    {savedCapitalInr.toLocaleString('en-IN')} saved capital) — auto-bot waits; click{' '}
+                    <strong>Approve &amp; Take Trade</strong> only if you have free margin in Angel One.
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex flex-wrap gap-3 font-mono text-[11px] text-slate-300">
@@ -403,7 +391,9 @@ const MarketDashboardSection: React.FC<MarketSectionProps> = ({
           </div>
         ) : (
           <p className="mt-2 text-slate-400">
-            No valid {symbol} trade right now — monitoring Strategy 1 (VWAP) → Strategy 2 (1-Hr Breakout).
+            {signal?.message
+              ? signal.message
+              : `No valid ${symbol} trade right now — monitoring Strategy 1 (VWAP) → Strategy 2 (1-Hr Breakout).`}
           </p>
         )}
         {signalNotice && (

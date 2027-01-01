@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -5,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import v1_router
 from app.api.ws import ws_router
+from app.broker.scrip_master import scrip_master
 from app.core.config import get_settings
 from app.db.redis_state import redis_state
 from app.db.seed import seed_initial_data
@@ -17,17 +19,29 @@ from app.workers.autotrade_scheduler import (
 from app.workers.reconciler import reconcile_on_startup
 
 
+async def _warm_scrip_master_bg() -> None:
+    try:
+        if scrip_master.load_from_cache_if_empty() == 0 or not scrip_master.find_option_contracts("NIFTY", limit=1):
+            await scrip_master.refresh_from_angelone()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
     await redis_state.connect()
+    scrip_master.load_from_cache_if_empty()
     factory = get_session_factory()
     async with factory() as session:
         await seed_initial_data(session)
         await reconcile_on_startup(session)
         await ensure_live_smartapi_session(session, force_relogin=False)
+    warm_task = asyncio.create_task(_warm_scrip_master_bg())
     start_background_scheduler(interval_seconds=20)
     yield
+    if not warm_task.done():
+        warm_task.cancel()
     await stop_background_scheduler()
     await redis_state.close()
 

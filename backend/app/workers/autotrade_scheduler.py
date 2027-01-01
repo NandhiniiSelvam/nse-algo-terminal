@@ -66,6 +66,23 @@ def _sl_limit_price(trigger_price: float) -> float:
     return _round_tick(max(0.05, trig - buffer))
 
 
+_scrip_master_lock = asyncio.Lock()
+
+
+async def _ensure_scrip_master_for_underlying(underlying: str) -> None:
+    if scrip_master.find_option_contracts(underlying=underlying, limit=1):
+        return
+    async with _scrip_master_lock:
+        if scrip_master.find_option_contracts(underlying=underlying, limit=1):
+            return
+        if scrip_master.load_from_cache_if_empty() > 0 and scrip_master.find_option_contracts(underlying=underlying, limit=1):
+            return
+        try:
+            await scrip_master.refresh_from_angelone()
+        except Exception as exc:
+            logger.warning("ScripMaster auto-refresh failed for %s: %s", underlying, exc)
+
+
 async def preview_live_option_plan(
     db: AsyncSession,
     *,
@@ -80,12 +97,13 @@ async def preview_live_option_plan(
     opt_type: Literal["CE", "PE"] = "CE" if direction == "BUY" else "PE"
     now_ist = datetime.now(IST)
 
+    await _ensure_scrip_master_for_underlying(underlying)
     candidates = scrip_master.resolve_option_candidates(
         underlying=underlying,
         spot_price=spot_price,
         option_type=opt_type,
         today_date=now_ist.date(),
-        max_candidates=6,
+        max_candidates=10,
     )
     if not candidates:
         return None
@@ -107,7 +125,7 @@ async def preview_live_option_plan(
             )
             live_quote = opt_ltp > 0
         except Exception:
-            for cand in candidates[:2]:
+            for cand in candidates[:6]:
                 try:
                     p = await smartapi_client.fetch_ltp(
                         api_key=live_api_key,
@@ -166,6 +184,7 @@ async def preview_live_option_plan(
         "stopLoss": sl_px,
         "target": tgt_px,
         "estimatedOrderValueInr": est_val,
+        "exceedsCapital": bool(est_val > 0 and est_val > saved_capital),
         "liveQuote": live_quote,
     }
 

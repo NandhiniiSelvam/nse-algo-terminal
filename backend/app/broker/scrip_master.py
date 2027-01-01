@@ -55,7 +55,16 @@ class ScripMasterService:
             resp.raise_for_status()
             raw = resp.json()
         filtered = [r for r in raw if r.get("exch_seg") in ("NFO", "NSE", "BFO", "BSE")]
-        LOCAL_CACHE_PATH.write_text(json.dumps(filtered[:25000]), encoding="utf-8")
+        # Prioritize NIFTY & SENSEX index options in cache file so 25k cap never truncates them
+        priority_opts = [
+            r
+            for r in filtered
+            if r.get("exch_seg") in ("NFO", "BFO")
+            and r.get("instrumenttype") == "OPTIDX"
+            and str(r.get("name", "")).upper() in ("NIFTY", "SENSEX")
+        ]
+        other_rows = [r for r in filtered if r not in priority_opts]
+        LOCAL_CACHE_PATH.write_text(json.dumps([*priority_opts, *other_rows[:15000]]), encoding="utf-8")
         count = self.load_records(filtered, source="ANGELONE_LIVE_MASTER")
         from datetime import datetime, timezone
 
