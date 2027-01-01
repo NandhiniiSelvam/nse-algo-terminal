@@ -321,6 +321,7 @@ export const backendApi = {
       body: JSON.stringify({ reason }),
     }),
   getBrokerStatus: () => request<unknown>('/broker/status'),
+  getBrokerEgressIp: () => request<{ egressIp: string; proxyEnabled: boolean }>('/broker/egress-ip'),
   connectBroker: () => request<unknown>('/broker/connect', { method: 'POST' }),
   confirmLive2fa: (totp_code: string, acknowledge_risk: boolean) =>
     request<{ liveConfirmed: boolean; warning: string }>('/broker/live-confirm', {

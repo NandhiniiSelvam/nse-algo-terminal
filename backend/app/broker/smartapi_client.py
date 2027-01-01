@@ -127,11 +127,18 @@ class SmartApiClient:
 
         for attempt in range(2):
             headers = self._build_headers(effective_key, self.session.static_ipv4, self.session.jwt_token)
-            async with self._build_async_client(timeout=timeout) as client:
-                if method == "GET":
-                    resp = await client.get(f"{self.BASE_URL}{path}", headers=headers)
-                else:
-                    resp = await client.post(f"{self.BASE_URL}{path}", json=json_body, headers=headers)
+            try:
+                async with self._build_async_client(timeout=timeout) as client:
+                    if method == "GET":
+                        resp = await client.get(f"{self.BASE_URL}{path}", headers=headers)
+                    else:
+                        resp = await client.post(f"{self.BASE_URL}{path}", json=json_body, headers=headers)
+            except (httpx.TimeoutException, httpx.TransportError):
+                is_idempotent = method == "GET" or path in (self.CANDLE_PATH, self.LTP_DATA_PATH)
+                if is_idempotent and attempt == 0:
+                    await asyncio.sleep(0.4)
+                    continue
+                raise
             try:
                 data = resp.json()
             except Exception as exc:
@@ -152,10 +159,15 @@ class SmartApiClient:
 
         return {}
 
-    def _build_async_client(self, timeout: float = 10.0) -> httpx.AsyncClient:
+    def _build_async_client(self, timeout: float | httpx.Timeout = 10.0) -> httpx.AsyncClient:
         """Creates an httpx.AsyncClient routed through SMARTAPI_PROXY_URL when configured."""
         proxy_url = (get_settings().SMARTAPI_PROXY_URL or "").strip() or None
-        return httpx.AsyncClient(timeout=timeout, proxy=proxy_url)
+        resolved_timeout = (
+            timeout
+            if isinstance(timeout, httpx.Timeout)
+            else httpx.Timeout(connect=10.0, read=float(timeout), write=10.0, pool=10.0)
+        )
+        return httpx.AsyncClient(timeout=resolved_timeout, proxy=proxy_url)
 
     def _build_headers(self, api_key: str, static_ipv4: str, jwt_token: Optional[str] = None) -> Dict[str, str]:
         headers = {
@@ -180,18 +192,38 @@ class SmartApiClient:
         totp_secret: str,
         static_ipv4: str,
     ) -> Dict[str, Any]:
-        """Generates current TOTP and performs SmartAPI loginByPassword handshake."""
-        totp_code = generate_totp(totp_secret)
+        """Generates current TOTP and performs SmartAPI loginByPassword handshake (retries once on transient proxy/API timeout)."""
         headers = self._build_headers(api_key=api_key, static_ipv4=static_ipv4)
-        payload = {"clientcode": client_code, "password": pin, "totp": totp_code}
+        login_timeout = httpx.Timeout(connect=12.0, read=30.0, write=12.0, pool=10.0)
 
-        async with self._build_async_client(timeout=20.0) as client:
-            resp = await client.post(f"{self.BASE_URL}{self.LOGIN_PATH}", json=payload, headers=headers)
+        resp: Optional[httpx.Response] = None
+        last_net_exc: Optional[Exception] = None
+        for attempt in range(2):
+            totp_code = generate_totp(totp_secret)
+            payload = {"clientcode": client_code, "password": pin, "totp": totp_code}
             try:
-                data = resp.json()
-            except Exception as exc:
-                snippet = resp.text.strip().replace("\n", " ")[:180]
-                raise RuntimeError(f"SmartAPI login returned HTTP {resp.status_code}: {snippet or type(exc).__name__}") from exc
+                async with self._build_async_client(timeout=login_timeout) as client:
+                    resp = await client.post(f"{self.BASE_URL}{self.LOGIN_PATH}", json=payload, headers=headers)
+                break
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_net_exc = exc
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+        if resp is None:
+            proxy_set = bool((get_settings().SMARTAPI_PROXY_URL or "").strip())
+            via = "via Lightsail proxy" if proxy_set else "directly"
+            err_name = type(last_net_exc).__name__ if last_net_exc else "TimeoutException"
+            raise RuntimeError(
+                f"{err_name}: SmartAPI login timed out {via} after 2 attempts. "
+                "Check 'Test Static IP / Proxy' in Settings (verify Lightsail tinyproxy is active) and retry."
+            ) from last_net_exc
+
+        try:
+            data = resp.json()
+        except Exception as exc:
+            snippet = resp.text.strip().replace("\n", " ")[:180]
+            raise RuntimeError(f"SmartAPI login returned HTTP {resp.status_code}: {snippet or type(exc).__name__}") from exc
 
         if not data.get("status"):
             raise RuntimeError(data.get("message") or "Angel One SmartAPI authentication failed")

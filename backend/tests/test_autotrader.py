@@ -1148,3 +1148,52 @@ async def test_manual_approve_overrides_zero_remaining_risk_budget_and_closes_on
         smartapi_client.session.jwt_token = None
         scrip_master.load_records([], source="UNLOADED")
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_authenticate_with_totp_retries_once_on_read_timeout(monkeypatch):
+    """If SmartAPI/Lightsail proxy raises a transient ReadTimeout on login, authenticate_with_totp retries automatically."""
+    import httpx
+
+    from app.broker.smartapi_client import smartapi_client
+
+    attempts = {"count": 0}
+
+    class _FakeResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "status": True,
+                "data": {"jwtToken": "retry-jwt", "refreshToken": "retry-ref", "feedToken": "retry-feed"},
+            }
+
+    class _RetryHttpClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url: str, json: dict, headers: dict):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise httpx.ReadTimeout("Transient proxy/SmartAPI timeout")
+            return _FakeResp()
+
+    monkeypatch.setattr(smartapi_client, "_build_async_client", lambda timeout=10.0: _RetryHttpClient())
+    try:
+        res = await smartapi_client.authenticate_with_totp(
+            client_code="A12345",
+            api_key="test-key",
+            pin="1234",
+            totp_secret="JBSWY3DPEHPK3PXP",
+            static_ipv4="16.4.206.20",
+        )
+        assert res["connected"] is True
+        assert smartapi_client.session.jwt_token == "retry-jwt"
+        assert attempts["count"] == 2
+    finally:
+        smartapi_client.session.connected = False
+        smartapi_client.session.jwt_token = None

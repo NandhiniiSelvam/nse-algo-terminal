@@ -30,6 +30,7 @@ export const ApiSettingsPage: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [brokerConnected, setBrokerConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [testingProxy, setTestingProxy] = useState(false);
 
   useEffect(() => {
     if (!isBackendConfigured()) return;
@@ -321,6 +322,30 @@ export const ApiSettingsPage: React.FC = () => {
           >
             <PlugZap className="h-3.5 w-3.5" />
             {connecting ? 'Connecting SmartAPI...' : 'Connect SmartAPI Now'}
+          </button>
+          <button
+            type="button"
+            disabled={testingProxy || !isBackendConfigured()}
+            onClick={async () => {
+              setTestingProxy(true);
+              try {
+                const ipRes = await backendApi.getBrokerEgressIp();
+                setSavedNotice(
+                  ipRes.proxyEnabled
+                    ? `Proxy active! Outbound Static IP: ${ipRes.egressIp} (must match Angel One app static IP).`
+                    : `No proxy set on backend (Direct IP: ${ipRes.egressIp}). Set SMARTAPI_PROXY_URL in Render.`
+                );
+              } catch (err) {
+                setSavedNotice(
+                  `Proxy check failed: ${err instanceof Error ? err.message : 'Unable to reach proxy.'}`
+                );
+              } finally {
+                setTestingProxy(false);
+              }
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+          >
+            {testingProxy ? 'Testing Proxy...' : 'Test Static IP / Proxy'}
           </button>
         </div>
       </form>
