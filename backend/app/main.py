@@ -20,15 +20,16 @@ from app.workers.reconciler import reconcile_on_startup
 
 
 async def _warm_startup_bg() -> None:
-    try:
-        if scrip_master.load_from_cache_if_empty() == 0 or not scrip_master.find_option_contracts("NIFTY", limit=1):
-            await scrip_master.refresh_from_angelone()
-    except Exception:
-        pass
+    await asyncio.sleep(2.0)
     try:
         factory = get_session_factory()
         async with factory() as session:
             await ensure_live_smartapi_session(session, force_relogin=False)
+    except Exception:
+        pass
+    try:
+        if scrip_master.load_from_cache_if_empty() == 0 or not scrip_master.find_option_contracts("NIFTY", limit=1):
+            await scrip_master.refresh_from_angelone()
     except Exception:
         pass
 

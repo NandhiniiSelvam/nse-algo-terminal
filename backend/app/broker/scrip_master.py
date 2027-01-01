@@ -50,22 +50,49 @@ class ScripMasterService:
         return len(self._records)
 
     async def refresh_from_angelone(self) -> Dict[str, Any]:
+        import asyncio
+        import gc
+
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.get(SCRIP_MASTER_URL)
             resp.raise_for_status()
-            raw = resp.json()
-        filtered = [r for r in raw if r.get("exch_seg") in ("NFO", "NSE", "BFO", "BSE")]
-        # Prioritize NIFTY & SENSEX index options in cache file so 25k cap never truncates them
-        priority_opts = [
-            r
-            for r in filtered
-            if r.get("exch_seg") in ("NFO", "BFO")
-            and r.get("instrumenttype") == "OPTIDX"
-            and str(r.get("name", "")).upper() in ("NIFTY", "SENSEX")
-        ]
-        other_rows = [r for r in filtered if r not in priority_opts]
-        LOCAL_CACHE_PATH.write_text(json.dumps([*priority_opts, *other_rows[:15000]]), encoding="utf-8")
-        count = self.load_records(filtered, source="ANGELONE_LIVE_MASTER")
+            raw_bytes = resp.content
+
+        def _extract_compact(payload_bytes: bytes) -> List[Dict[str, Any]]:
+            raw = json.loads(payload_bytes)
+            compact: List[Dict[str, Any]] = []
+            extras = 0
+            for r in raw:
+                seg = r.get("exch_seg")
+                if seg not in ("NFO", "NSE", "BFO", "BSE"):
+                    continue
+                inst = r.get("instrumenttype")
+                name_up = str(r.get("name", "")).upper()
+                if seg in ("NFO", "BFO") and inst == "OPTIDX" and name_up in ("NIFTY", "SENSEX"):
+                    compact.append(
+                        {
+                            "token": r.get("token"),
+                            "symbol": r.get("symbol"),
+                            "name": r.get("name"),
+                            "expiry": r.get("expiry"),
+                            "strike": r.get("strike"),
+                            "lotsize": r.get("lotsize"),
+                            "instrumenttype": inst,
+                            "exch_seg": seg,
+                        }
+                    )
+                elif extras < 2000 and inst in ("OPTIDX", "OPTSTK", "FUTIDX", ""):
+                    compact.append(r)
+                    extras += 1
+            raw.clear()
+            del raw
+            gc.collect()
+            return compact
+
+        compact_rows = await asyncio.to_thread(_extract_compact, raw_bytes)
+        del raw_bytes
+        LOCAL_CACHE_PATH.write_text(json.dumps(compact_rows), encoding="utf-8")
+        count = self.load_records(compact_rows, source="ANGELONE_LIVE_MASTER")
         from datetime import datetime, timezone
 
         self.last_refreshed_at = datetime.now(timezone.utc).isoformat()
